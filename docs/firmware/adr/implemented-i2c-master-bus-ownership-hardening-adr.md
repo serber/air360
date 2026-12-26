@@ -4,7 +4,7 @@
 
 Implemented (steps 1–3). Step 4 (migrating AHT30 off the borrowed handle) remains open as an optional, independently schedulable follow-up.
 
-Notes from implementation: the upstream bug was re-verified against the vendored `managed_components/esp-idf-lib__i2cdev/i2cdev.c` — `i2c_dev_delete_mutex()` nulls `dev->dev_handle` in its device-removal block before the ref-count decrement condition `dev->dev_handle != NULL` is evaluated, so the `i2c_del_master_bus()` path is confirmed unreachable in 2.1.1. The pin uses the exact form `"2.1.1"` (no caret) in `firmware/main/idf_component.yml`. The upgrade gate lives in the "Co-change expectations" section of `firmware/CLAUDE.md`.
+Notes from implementation: the upstream bug was re-verified against the vendored `managed_components/esp-idf-lib__i2cdev/i2cdev.c` — `i2c_dev_delete_mutex()` nulls `dev->dev_handle` in its device-removal block before the ref-count decrement condition `dev->dev_handle != NULL` is evaluated, so the `i2c_del_master_bus()` path is confirmed unreachable in 2.1.1. The pin uses the exact form `"2.1.1"` (no caret) in `firmware/main/idf_component.yml`. The upgrade gate lives in the "Co-change expectations" section of `firmware/AGENTS.md`.
 
 ## Decision Summary
 
@@ -57,7 +57,7 @@ Extend the comment block in `I2cBusManager::getMasterBusHandle()` and the "Bus o
 
 ### 3. Gate future upgrades
 
-Add a checklist item to `firmware/CLAUDE.md` co-change expectations: bumping `esp-idf-lib/i2cdev` requires re-reading `i2c_dev_delete_mutex()` and confirming either (a) the bus still survives removal of the last i2cdev device, or (b) the borrower drivers have been migrated off borrowed handles first.
+Add a checklist item to `firmware/AGENTS.md` co-change expectations: bumping `esp-idf-lib/i2cdev` requires re-reading `i2c_dev_delete_mutex()` and confirming either (a) the bus still survives removal of the last i2cdev device, or (b) the borrower drivers have been migrated off borrowed handles first.
 
 ### 4. Long-term: shrink the borrower set
 
@@ -68,7 +68,7 @@ AHT30's protocol is trivial (one trigger command, 6-byte read, CRC). Rewriting i
 - `firmware/main/idf_component.yml` — add pinned `esp-idf-lib/i2cdev: 2.1.1`
 - `firmware/main/src/sensors/transport_binding.cpp` — extend the invariant comment
 - `docs/firmware/transport-binding.md` — extend the "Bus ownership" section
-- `firmware/CLAUDE.md` — add the upgrade-gate checklist item
+- `firmware/AGENTS.md` — add the upgrade-gate checklist item
 - (optional, step 4) `firmware/main/src/sensors/drivers/aht30_sensor.cpp` and its docs
 
 ## Alternatives Considered

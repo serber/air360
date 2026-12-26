@@ -836,7 +836,7 @@ Runs on port 80. Serves a server-rendered HTML UI with embedded CSS/JS assets. P
 
 ### Log tags
 
-Every translation unit uses a `kTag` of the form `air360.<subsystem>` (sensor drivers: `air360.sensor.<driver>`). The registry of tags in use is maintained in [`firmware/CLAUDE.md`](../../firmware/CLAUDE.md#log-tags) and enforced by `scripts/check_style.py`.
+Every translation unit uses a `kTag` of the form `air360.<subsystem>` (sensor drivers: `air360.sensor.<driver>`). The registry of tags in use is maintained in [`firmware/AGENTS.md`](../../firmware/AGENTS.md#log-tags) and enforced by `scripts/check_style.py`.
 
 ### Error handling patterns
 

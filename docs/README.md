@@ -14,12 +14,15 @@ Top-level index for all documentation in this repository. For project-level cont
 
 ## Agent entry points
 
+See [Agent workflows](agent-workflows.md) for setup, skill selection and maintenance.
+
 | Area | Start here |
 |------|------------|
-| Repository-wide work | [`../CLAUDE.md`](../CLAUDE.md) |
-| Firmware work | [`../firmware/CLAUDE.md`](../firmware/CLAUDE.md) |
-| Backend work | [`../backend/CLAUDE.md`](../backend/CLAUDE.md) |
-| Portal work | [`../portal/CLAUDE.md`](../portal/CLAUDE.md) |
+| Repository-wide work | [`../AGENTS.md`](../AGENTS.md) |
+| Firmware work | [`../firmware/AGENTS.md`](../firmware/AGENTS.md) |
+| Backend work | [`../backend/AGENTS.md`](../backend/AGENTS.md) |
+| Portal work | [`../portal/AGENTS.md`](../portal/AGENTS.md) |
+| V2.2 PCB work | [Board instructions](../pcb/air360_v2/AGENTS.md) |
 
 ## Source-of-truth hierarchy
 

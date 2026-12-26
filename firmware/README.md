@@ -2,7 +2,7 @@
 
 This directory contains the ESP-IDF firmware project for Air360.
 
-For AI-agent task routing and co-change expectations inside this directory, start with [CLAUDE.md](CLAUDE.md).
+For firmware conventions and verification commands, see [AGENTS.md](AGENTS.md). For task-specific skills and client setup, see [Agent workflows](../docs/agent-workflows.md).
 
 The current implementation targets `esp32s3` on ESP-IDF 6.x. It boots a C++20 application, initializes NVS and the ESP-IDF network core, loads or creates persisted device, cellular, sensor, and backend configuration, resolves whether the device should run in station mode or setup AP mode, synchronizes UTC time through SNTP when station uplink is available, exposes local HTTP endpoints at `/`, `/diagnostics`, `/config`, `/sensors`, and `/backends`, runs background sensor, upload, Wi-Fi worker, cellular, and BLE tasks as needed, and serves embedded UI assets from `/assets/*`.
 
@@ -10,7 +10,7 @@ Related implementation docs now live in [`../docs/firmware/`](../docs/firmware/)
 
 If you need an end-user walkthrough for assembly, flashing, setup AP onboarding, and the station-mode web UI, start with the [build guide](../docs/guide/README.md).
 
-If you need to tag, build, and package a GitHub-release-ready firmware bundle, use the repo-local skill at [`../.claude/skills/air360-firmware-release-bundle/`](../.claude/skills/air360-firmware-release-bundle/).
+If you need to tag, build, and package a GitHub-release-ready firmware bundle, use the repo-local skill at [`../.agents/skills/air360-firmware-release-bundle/`](../.agents/skills/air360-firmware-release-bundle/).
 
 ## Project Structure
 
@@ -258,7 +258,7 @@ Releases are cut from `main` with the repo-local release skill. One command veri
 
 ```bash
 # from the repository root, on main, with the release PR merged and pulled
-python3 .claude/skills/air360-firmware-release-bundle/scripts/release_firmware.py v1.4
+python3 .agents/skills/air360-firmware-release-bundle/scripts/release_firmware.py v1.4
 ```
 
 The bundle lands in `release/air360-v<version>/` with:
@@ -270,7 +270,7 @@ The bundle lands in `release/air360-v<version>/` with:
 - `release-notes.md`
 - `sha256sums.txt`
 
-Add `--push` to push `main` and the tag to origin afterwards. The version tag is created before the build so ESP-IDF embeds it via `git describe`; if the build fails, the script deletes the tag it created. See [`../.claude/skills/air360-firmware-release-bundle/SKILL.md`](../.claude/skills/air360-firmware-release-bundle/SKILL.md) for the other flags and for packaging an existing build without tagging.
+Add `--push` to push `main` and the tag to origin afterwards. The version tag is created before the build so ESP-IDF embeds it via `git describe`; if the build fails, the script deletes the tag it created. See [`../.agents/skills/air360-firmware-release-bundle/SKILL.md`](../.agents/skills/air360-firmware-release-bundle/SKILL.md) for the other flags and for packaging an existing build without tagging.
 
 ## Flash
 

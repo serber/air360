@@ -51,7 +51,7 @@ The older planning documents in `docs/` still matter, but they should be read as
 ├── firmware/
 ├── portal/
 ├── pcb/
-├── CLAUDE.md
+├── AGENTS.md
 ├── LICENSE
 └── README.md
 ```
@@ -66,8 +66,8 @@ The older planning documents in `docs/` still matter, but they should be read as
   Native Air360 API backend in TypeScript/Fastify.
 - `portal/`
   Next.js portal application.
-- `CLAUDE.md`
-  Repository-level guidance. In particular, it separates design context in `docs/` from implementation truth in `firmware/`.
+- [AGENTS.md](AGENTS.md) and [agent workflows](docs/agent-workflows.md)
+  Repository instructions and portable project skills.
 
 ## Documentation Map
 
@@ -94,7 +94,7 @@ Start here depending on what you need.
 - Firmware architecture decision records:
   [docs/firmware/adr/README.md](docs/firmware/adr/README.md)
 - Firmware release-packaging skill:
-  [.claude/skills/air360-firmware-release-bundle/](.claude/skills/air360-firmware-release-bundle/)
+  [.agents/skills/air360-firmware-release-bundle/](.agents/skills/air360-firmware-release-bundle/)
 - Backend documentation map:
   [docs/backend/README.md](docs/backend/README.md)
 - Portal documentation map:
@@ -156,7 +156,7 @@ If you need to work on device behavior:
 If you need to publish a firmware beta or stable build:
 
 1. Read [firmware/README.md](firmware/README.md) for the release packaging workflow
-2. On `main`, run the release script from [.claude/skills/air360-firmware-release-bundle/](.claude/skills/air360-firmware-release-bundle/); it tags, builds, and packages the versioned bundle under `firmware/release/`
+2. On `main`, run the release script from [.agents/skills/air360-firmware-release-bundle/](.agents/skills/air360-firmware-release-bundle/); it tags, builds, and packages the versioned bundle under `firmware/release/`
 
 If you need to operate or provision a device rather than change firmware code:
 
@@ -177,12 +177,12 @@ If you need repository context first:
 
 If you need backend work:
 
-1. Read [backend/CLAUDE.md](backend/CLAUDE.md)
+1. Read [backend/AGENTS.md](backend/AGENTS.md)
 2. Read [docs/backend/README.md](docs/backend/README.md)
 
 If you need portal work:
 
-1. Read [portal/CLAUDE.md](portal/CLAUDE.md)
+1. Read [portal/AGENTS.md](portal/AGENTS.md)
 2. Read [portal/README.md](portal/README.md)
 3. Read [docs/portal/README.md](docs/portal/README.md)
 

@@ -1,0 +1,8 @@
+# Firmware review checklist
+
+- **Task lifecycle:** Check who creates, stops and joins each task. Follow asynchronous callback and event lifetimes through timeout, cancellation and repeated starts. Check lock ownership, snapshots, wait order and watchdog feeds against the effective TWDT interval. Use task stack sizes to assess buffers and allocation failures.
+- **Persistence:** Trace validation, write, and publication to runtime. Check existing data, power interruption and partial failures. Verify that updates do not revive completed one-shot actions or overwrite edits from another task. Check flash write frequency and error reporting.
+- **Uploads:** Follow the queue, per-backend retry window, acknowledgement, pruning and status counters. Check that retries preserve the identity needed for deduplication, and that uplink outages and destination failures produce the intended retention behavior.
+- **Network and sensors:** Check disconnected and late-event paths, setup AP fallback, PPP probe and Wi-Fi worker lifetimes. Confirm UART and I2C ownership, acquisition freshness, warmup/reinit behavior and startup phases. Cross-check pins and resources against the selected build and board.
+- **Web UI and OTA:** Follow the form from input parsing through validation, saved records, and runtime Apply or reboot. Check bounds, authorization, diagnostics exposure of secrets, OTA validation and rollback. Verify supplied or persisted data before using it as a length, index or hardware binding.
+- **Contracts:** Check the producer and consumer of changed JSON fields, sensor enums and stable key strings. Distinguish what the code proves from behavior that depends on external services or target hardware.
