@@ -96,12 +96,13 @@ std::vector<UploadManager::ManagedBackend> UploadManager::buildManagedBackends(
 
 MeasurementBatch UploadManager::buildMeasurementBatch(
     std::uint64_t now_ms,
+    std::uint64_t batch_id,
+    std::int64_t batch_unix_ms,
     const std::vector<MeasurementSample>& samples) const {
     MeasurementBatch batch;
     batch.created_uptime_ms = now_ms;
-    batch.created_unix_ms = currentUnixMilliseconds();
-    batch.batch_id = batch.created_unix_ms > 0 ? static_cast<std::uint64_t>(batch.created_unix_ms)
-                                               : now_ms;
+    batch.created_unix_ms = batch_unix_ms;
+    batch.batch_id = batch_id;
     batch.device_name = device_config_ != nullptr ? device_config_->device_name : "";
     batch.board_name = build_info_.board_name;
     batch.project_version = build_info_.project_version;

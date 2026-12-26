@@ -280,7 +280,7 @@ fields:
   **SIM7600** (default), SIM7070, SIM7000, BG96, EC20, SIM800, and **Generic**
   (any AT-command modem). Pick the one matching your hardware.
 - **Connectivity check host** — an IPv4 address the device pings after the
-  cellular link comes up to confirm it actually has internet (e.g. `8.8.8.8`).
+  cellular link comes up to confirm it has internet access (e.g. `8.8.8.8`). Leave it blank to disable connectivity probes.
 - **Wi-Fi debug window (seconds)** — see below.
 
 ### Wi-Fi debug window

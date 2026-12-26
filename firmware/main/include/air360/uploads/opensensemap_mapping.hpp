@@ -31,8 +31,7 @@ struct OpenSenseMapMapping {
 };
 
 // Persisted table of reading -> openSenseMap sensor bindings for the single
-// openSenseMap backend. Stored as its own NVS blob rather than inside
-// BackendRecord so it does not bloat the five-slot backend array.
+// openSenseMap backend. Stored once alongside the backend list.
 struct OpenSenseMapMappingTable {
     std::uint32_t magic = kOpenSenseMapMappingMagic;
     std::uint16_t schema_version = kOpenSenseMapMappingSchemaVersion;

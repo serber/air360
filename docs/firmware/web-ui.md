@@ -207,7 +207,7 @@ When `sta_ip` is not yet stored and the device is currently connected via DHCP, 
 | Password | `<input type=password maxlength=63>` | Optional; Show/Hide toggle |
 | SIM PIN | `<input type=password maxlength=7>` | Optional; leave empty if SIM has no PIN lock |
 | Modem type | `<select name=cellular_modem_type>` | AT command dialect for the attached modem; SIM7600 is the default |
-| Connectivity check host | `<input maxlength=63>` | IPv4 address to ping after PPP connects; pre-filled with `8.8.8.8` when empty; leave empty to skip |
+| Connectivity check host | `<input maxlength=63>` | IPv4 address to ping after PPP connects. Leave blank to disable probes |
 | Wi-Fi debug window | `<input type=number min=0 max=3600>` | Seconds Wi-Fi station stays active alongside cellular after boot; `0` = disabled |
 
 **BLE fields** (collapsed unless the BLE advertising switch is on):
@@ -291,7 +291,7 @@ Category uniqueness is enforced at stage time — staging a second sensor in a s
 
 When there are no pending staged changes, `handleSensors()` re-syncs the staged buffer from the live config on each request. This reflects firmware-owned changes the operator did not make — in particular a one-shot maintenance action the sensor manager cleared after it ran — so the "Run on next boot" selector returns to "None" instead of lingering as a stale, re-appliable value. The re-sync is skipped while edits are pending so unsaved selections are preserved.
 
-Alongside the staged buffer the server keeps `staged_sensor_base_`, the live config the edits started from. On Apply, `SensorConfigStore` compares each record's `pending_maintenance_action` with the base: if the operator did not change it, the live value wins, so an action that completed while edits were pending is not re-armed by the stale staged copy; an explicit new selection is kept.
+Alongside the staged buffer the server keeps `staged_sensor_base_`, the live config the edits started from. On Apply, the sensor task finishes its current operation and records any maintenance completion before `SensorConfigStore` compares each record's `pending_maintenance_action` with the base: if the operator did not change it, the live value wins, so an action that completed while edits were pending is not re-armed by the stale staged copy; an explicit new selection is kept.
 
 ---
 
@@ -313,7 +313,7 @@ A single form containing upload settings and one card per backend type.
 - `Air360 API` only: upload secret UI. When no secret is stored, the page shows an empty `Upload secret` textarea plus **Generate** button; the button calls `/backends/air360-upload-secret` and fills the textarea with a locally generated secret. When a secret already exists, the page shows `Configured` with a masked preview and keeps the replacement textarea hidden/disabled until the user presses **Change**.
 - Sensor.Community only: read-only **Sensor ID** display showing the device's `short_device_id`; users must register this value as their sensor ID in the sensor.community personal account.
 - `openSenseMap` only: a `Platform` dropdown (`Classic` → `api.opensensemap.org` + `/boxes/{sensebox_id}/data`; `Next-gen` → `staging.opensensemap.org` + `/api/boxes/{sensebox_id}/data`), a required `senseBox ID` text input (16–31 char alphanumeric box ID from the box URL), and an optional `Access token` text input (required for boxes with authentication enabled). There is no editable host/path or port field — the dropdown sets host and path, the `Use HTTPS` checkbox sets the protocol (and thus the default port 443/80), and `{sensebox_id}` in the path is substituted with the box ID at request time.
-- `openSenseMap` only: a **Sensor mapping** section. Measurements are posted with openSenseMap's canonical API keyed by sensor ID, so each device reading must be bound to a box sensor ID. The section renders one 24-character-hex input per **live** `(sensor model, phenomenon)` reading — the set is derived from the measurement store joined to the runtime sensor list, so a reading only appears once its sensor has produced at least one sample. Each input's field name is `osemmap-<sensor_type>-<value_kind>` (numeric enum values). A **Fetch sensors from openSenseMap** button calls `GET /api/opensensemap/box-sensors`; the returned box document's `sensors[]` are matched to each reading by `title`/`sensorType` and the sensor-ID inputs are pre-filled. Readings left blank are not uploaded. The mapping is persisted in the separate `osem_map` NVS blob, independent of the backend enabled state.
+- `openSenseMap` only: a **Sensor mapping** section. Measurements are posted with openSenseMap's canonical API keyed by sensor ID, so each device reading must be bound to a box sensor ID. The section renders one 24-character-hex input per **live** `(sensor model, phenomenon)` reading — the set is derived from the measurement store joined to the runtime sensor list, so a reading only appears once its sensor has produced at least one sample. Each input's field name is `osemmap-<sensor_type>-<value_kind>` (numeric enum values). A **Fetch sensors from openSenseMap** button calls `GET /api/opensensemap/box-sensors`; the returned box document's `sensors[]` are matched to each reading by `title`/`sensorType` and the sensor-ID inputs are pre-filled. Readings left blank are not uploaded. The mapping is available even when the backend is disabled.
 - Upload status summary (last result, last upload timestamp).
 
 **Submit action:** `POST /backends`
@@ -323,9 +323,9 @@ A single form containing upload settings and one card per backend type.
 - Validates and stores `Custom Upload` in the common backend HTTP fields (`host`, `path`, `port`, `use_https`).
 - Validates and stores `InfluxDB` in the common backend HTTP fields (`host`, `path`, `port`, `use_https`, `username`, `password`) plus `measurement_name`.
 - Sets the `openSenseMap` host and path from the `Platform` dropdown (classic vs next-gen), and validates and stores the senseBox ID (16–31 char alphanumeric) and access token (printable non-space ASCII) in the `BackendRecord`; protocol comes from the HTTPS checkbox and the port defaults from it.
-- Parses the `osemmap-<sensor_type>-<value_kind>` inputs into the openSenseMap sensor-ID mapping table and saves it to the `osem_map` NVS blob via `OpenSenseMapMappingRepository`. Each non-empty value must be exactly 24 hexadecimal characters; blank inputs mean the reading is unmapped. This runs regardless of whether the openSenseMap backend is enabled.
+- Parses the `osemmap-<sensor_type>-<value_kind>` inputs into the openSenseMap sensor-ID mapping table. Each non-empty value must be exactly 24 hexadecimal characters; blank inputs mean the reading is unmapped. This runs regardless of whether the openSenseMap backend is enabled.
 - Empty editable port fields save as the selected protocol default. Request URLs omit `:443` for HTTPS and `:80` for HTTP.
-- Saves to NVS and calls `UploadManager::applyConfig()` — normally takes effect immediately without a reboot. If the old upload task cannot stop before its runtime timeout, the page reports that the config was saved but requires a reboot to apply.
+- Validates the form and stops the upload task before saving. One `upload_cfg` record contains the backend list, Air360 upload secret, and openSenseMap mappings. On success the new settings take effect without a reboot. On a write failure that leaves the previous record in place, the previous upload task configuration resumes.
 
 ### Section: Firmware update (on `/config`)
 

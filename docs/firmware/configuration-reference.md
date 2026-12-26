@@ -39,9 +39,9 @@ For storage format details (magic numbers, schema versions, struct layouts) see 
 | Device | `network_cfg` (legacy: `device_cfg`) | `DeviceConfig` | Network credentials, device identity, static IP, web server port |
 | Cellular | `network_cfg` (legacy: `cellular_cfg`) | `CellularConfig` | Cellular modem settings, carrier provisioning, cellular uplink |
 | Sensors | `sensor_cfg` | `SensorConfigList` | Which sensors are active and how each is polled |
-| Backends | `backend_cfg` | `BackendConfigList` | Upload destinations and upload interval |
+| Backends | `upload_cfg` | Combined upload settings | Upload destinations, interval, Air360 secret, and openSenseMap mappings |
 
-Device, sensor, and backend config are loaded at boot steps 4–6 and cellular config at boot step 8. Legacy device/cellular keys migrate to `network_cfg` on the first Device page save. An incompatible `backend_cfg` layout is replaced with compiled-in defaults. An invalid combined blob causes an in-memory default fallback for both domains without replacing storage; legacy individual blobs are reset on incompatible schema or size changes. The status JSON reports each repository load path under `config.<repository>.load_source` with per-source counters and `wrote_defaults` so operators can distinguish preserved NVS config from regenerated defaults.
+Device, sensor, and backend config are loaded at boot steps 4–6 and cellular config at boot step 8. Legacy device/cellular keys migrate to `network_cfg` on the first Device page save. When `upload_cfg` is missing, boot creates default upload settings. An invalid `upload_cfg` reports a load error and boot uses in-memory upload defaults. An invalid `network_cfg` triggers an in-memory default fallback for both device and cellular settings. The status JSON reports each repository load path under `config.<repository>.load_source` with per-source counters and `wrote_defaults` so operators can distinguish preserved NVS config from regenerated defaults.
 
 ---
 
@@ -53,7 +53,7 @@ Configuration is changed through the embedded web UI served on port 80, or via t
 |-------------|--------|
 | Device | `network_cfg` (both device and cellular records) |
 | Sensors | `sensor_cfg` |
-| Backends | `backend_cfg` |
+| Backends | `upload_cfg` |
 
 Changes are written to NVS immediately on save. The Device page replaces one `network_cfg` blob containing both records. Runtime copies update only after save succeeds; even on a storage failure the persisted records form a complete pair. Existing separate keys remain readable until the first combined save. The device must be rebooted for most changes to take effect (network credentials, sensor list). Backend and upload interval changes are applied by the upload manager without a reboot.
 
@@ -250,7 +250,7 @@ GPIO and analog validation uses each sensor descriptor's `allowed_gpio_pins`. Th
 
 ---
 
-## Backend configuration (`backend_cfg`)
+## Backend configuration (`upload_cfg`)
 
 Struct: `BackendConfigList` holding up to 5 `BackendRecord` entries.
 
@@ -293,8 +293,7 @@ Five backends are pre-configured by default — all **disabled**:
 | `opensensemap_sensebox_id` | `char[32]` | `""` | openSenseMap only; 16–31 char alphanumeric box ID (classic hex ObjectId or next-gen cuid), required when enabled |
 | `opensensemap_access_token` | `char[72]` | `""` | openSenseMap only; optional box access token, printable non-space ASCII |
 
-Air360 API also stores its upload secret separately in the `air360_cred`
-namespace rather than inside `BackendRecord`. The secret is required when Air360
+The Air360 API upload secret is stored once in `upload_cfg` alongside the backend list. The secret is required when Air360
 API is enabled, can be generated from the Backends page, and is intentionally
 shown only as a masked preview after saving. Replacing it requires an explicit
 **Change** action on the Backends page.
@@ -309,7 +308,7 @@ shown only as a masked preview after saving. Replacing it requires an explicit
 | InfluxDB | `""` | `""` | `443` | `1` |
 | openSenseMap | `api.opensensemap.org` | `/boxes/{sensebox_id}/data` | `443` | `1` |
 
-HTTP backends store host, path, port, and `use_https` separately in NVS. `Custom Upload` and `InfluxDB` expose editable host and path fields; `InfluxDB` also stores `measurement_name`. `openSenseMap` does not use free-text host/path: a `Platform` dropdown writes a fixed host/path pair — classic (`api.opensensemap.org`, `/boxes/...`) or next-gen (`staging.opensensemap.org`, `/api/boxes/...`) — and it also stores the senseBox ID and optional access token, substituting `{sensebox_id}` in the stored path at request time. Measurements are posted with openSenseMap's canonical API keyed by sensor ID; the per-reading reading→sensor-ID mapping is stored in the separate `osem_map` NVS blob (see [nvs.md](nvs.md)), not in the `BackendRecord`. `openSenseMap` has no port field; the port defaults from the HTTPS checkbox. On save, an omitted port becomes the selected protocol default (`443` for HTTPS, `80` for HTTP). Generated request URLs omit the port when it is the selected protocol default.
+HTTP backends store host, path, port, and `use_https` separately in NVS. `Custom Upload` and `InfluxDB` expose editable host and path fields; `InfluxDB` also stores `measurement_name`. `openSenseMap` does not use free-text host/path: a `Platform` dropdown writes a fixed host/path pair — classic (`api.opensensemap.org`, `/boxes/...`) or next-gen (`staging.opensensemap.org`, `/api/boxes/...`) — and it also stores the senseBox ID and optional access token, substituting `{sensebox_id}` in the stored path at request time. Measurements are posted with openSenseMap's canonical API keyed by sensor ID; the reading-to-sensor-ID mapping is stored once alongside the list in `upload_cfg` (see [nvs.md](nvs.md)). `openSenseMap` has no port field; the port defaults from the HTTPS checkbox. On save, an omitted port becomes the selected protocol default (`443` for HTTPS, `80` for HTTP). Generated request URLs omit the port when it is the selected protocol default.
 
 The Air360 API latitude and longitude fields can be entered manually or selected on the Backends page map. The map only updates the same numeric fields that are submitted to `/backends`; no additional location state is persisted.
 

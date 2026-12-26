@@ -29,6 +29,18 @@ target_include_directories(test_network_uplink PRIVATE stubs ../../main/include)
 target_compile_features(test_network_uplink PRIVATE cxx_std_17)
 add_test(NAME network_uplink COMMAND test_network_uplink)
 
+add_executable(test_connectivity_checker
+    ../../main/src/cellular_config_repository.cpp
+    ../../main/src/config_repository.cpp
+    ../../main/src/config_transaction.cpp
+    ../../main/src/connectivity_checker.cpp
+    test_connectivity_checker.cpp
+)
+target_include_directories(test_connectivity_checker PRIVATE stubs ../../main/include)
+target_compile_features(test_connectivity_checker PRIVATE cxx_std_17)
+target_compile_options(test_connectivity_checker PRIVATE -include sdkconfig.h)
+add_test(NAME connectivity_checker COMMAND test_connectivity_checker)
+
 add_executable(test_web_form
     ../../main/src/web/web_form.cpp
     test_web_form.cpp
@@ -166,6 +178,8 @@ target_include_directories(test_sensor_config_store PRIVATE
 target_compile_features(test_sensor_config_store PRIVATE cxx_std_17)
 
 find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+target_link_libraries(test_connectivity_checker PRIVATE Threads::Threads)
 target_link_libraries(test_sensor_config_store PRIVATE Threads::Threads)
 
 add_test(NAME sensor_config_store COMMAND test_sensor_config_store)
@@ -193,10 +207,12 @@ target_include_directories(test_backend_config_repository PRIVATE
 )
 
 target_compile_features(test_backend_config_repository PRIVATE cxx_std_17)
+target_link_libraries(test_backend_config_repository PRIVATE OpenSSL::Crypto)
 
 add_test(NAME backend_config_repository COMMAND test_backend_config_repository)
 
 add_executable(test_sensor_manager_lifecycle
+    ../../main/src/sensors/sensor_config_store.cpp
     ../../main/src/sensors/sensor_manager.cpp
     ../../main/src/sensors/sensor_driver.cpp
     ../../main/src/uploads/measurement_store.cpp
@@ -268,7 +284,7 @@ target_include_directories(test_upload_manager_lifecycle PRIVATE
 )
 
 target_compile_features(test_upload_manager_lifecycle PRIVATE cxx_std_20)
-target_link_libraries(test_upload_manager_lifecycle PRIVATE Threads::Threads)
+target_link_libraries(test_upload_manager_lifecycle PRIVATE Threads::Threads OpenSSL::Crypto)
 
 add_test(NAME upload_manager_lifecycle COMMAND test_upload_manager_lifecycle)
 
@@ -290,7 +306,6 @@ target_compile_features(test_uart_frames PRIVATE cxx_std_20)
 
 add_test(NAME uart_frames COMMAND test_uart_frames)
 
-find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_executable(test_web_auth
     test_web_auth.cpp
     ../../main/src/web/web_auth.cpp

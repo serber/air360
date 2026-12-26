@@ -79,6 +79,12 @@ int main() {
     cellular.wifi_debug_window_s = 321;
     require(cellular_repo.save(cellular) == ESP_OK, "standalone cellular save updates pair");
     requireLoadedPair(8083, 321);
+    cellular.connectivity_check_host[0] = '\0';
+    require(cellular_repo.save(cellular) == ESP_OK, "persist disabled PPP probes");
+    air360::CellularConfig reloaded{};
+    require(cellular_repo.loadOrCreate(reloaded, loaded, defaults) == ESP_OK &&
+                loaded && reloaded.connectivity_check_host[0] == '\0',
+            "a blank PPP probe address survives reload");
     device.magic = 0;
     require(air360::saveDeviceAndCellularConfig(device_repo, cellular_repo, device, cellular) ==
             ESP_ERR_INVALID_ARG, "invalid new record rejected before write");

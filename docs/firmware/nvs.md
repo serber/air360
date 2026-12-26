@@ -28,7 +28,7 @@ This is the **binary-layout** view of persisted config. For field-level semantic
 
 ## Namespace and keys
 
-The table lists configuration and boot accounting in the `air360` namespace. The separate `air360_cred` namespace holds the `air360_us` upload secret.
+The table lists configuration and boot accounting in the `air360` namespace.
 
 | Key | NVS type | Stored structure | Written by |
 |-----|----------|-----------------|------------|
@@ -36,8 +36,7 @@ The table lists configuration and boot accounting in the `air360` namespace. The
 | `device_cfg` | blob | `DeviceConfig` | `ConfigRepository` before migration |
 | `cellular_cfg` | blob | `CellularConfig` | `CellularConfigRepository` before migration |
 | `sensor_cfg` | blob | `SensorConfigList` | `SensorConfigRepository` |
-| `backend_cfg` | blob | `BackendConfigList` | `BackendConfigRepository` |
-| `osem_map` | blob | `OpenSenseMapMappingTable` | `OpenSenseMapMappingRepository` |
+| `upload_cfg` | blob | Backend list, Air360 upload secret, and openSenseMap mappings | Backends form via `BackendConfigRepository` |
 | `web_auth` | blob | 16-byte random salt, 32-byte PBKDF2-HMAC-SHA256 hash, then a little-endian 32-bit iteration count (10,000) | Web password form and BOOT recovery |
 | `boot_count` | u32 | `uint32_t` | `ConfigRepository` |
 
@@ -269,7 +268,13 @@ struct SensorRecord {
 
 ---
 
-## `backend_cfg` — `BackendConfigList`
+## `upload_cfg` — upload settings
+
+The Backends form replaces a single versioned NVS blob containing the backend list, Air360 upload secret, and openSenseMap mappings. Devices with no `upload_cfg` start with upload backends disabled, an empty Air360 upload secret, and an empty mapping table. After upgrading from a firmware version that used separate upload keys, configure the backends again.
+
+The uploader stops before the write and resumes after the new configuration and both caches are published. If a write reports an error, the repository reads back the complete blob to check whether the replacement is visible. If the previous record remains in place, the uploader resumes with the previous settings.
+
+### `BackendConfigList`
 
 Upload backend configuration. Holds up to `kMaxConfiguredBackends` (5) backend records.
 
@@ -329,22 +334,15 @@ struct BackendRecord {
 | InfluxDB | `""` | `""` | `443` | `1` with default measurement `air360` |
 | openSenseMap | `api.opensensemap.org` | `/boxes/{sensebox_id}/data` | `443` | `1` |
 
-HTTP backends store host, path, port, and `use_https` separately. `Custom Upload` and `InfluxDB` expose editable host/path; `InfluxDB` also stores `influxdb_measurement`. `openSenseMap` stores host/path too, but they are written from a `Platform` dropdown (classic vs next-gen) rather than typed, plus `opensensemap_sensebox_id` and `opensensemap_access_token`. The per-reading openSenseMap sensor-ID mapping is stored in the separate `osem_map` blob, not in `BackendRecord`. When the web UI saves an empty port field, the stored port becomes the selected protocol default. Generated URLs omit `:443` for HTTPS and `:80` for HTTP.
+HTTP backends store host, path, port, and `use_https` separately. `Custom Upload` and `InfluxDB` expose editable host/path; `InfluxDB` also stores `influxdb_measurement`. `openSenseMap` stores host/path too, but they are written from a `Platform` dropdown (classic vs next-gen) rather than typed, plus `opensensemap_sensebox_id` and `opensensemap_access_token`. The per-reading openSenseMap sensor-ID mapping is stored once in `upload_cfg` alongside the backend list. When the web UI saves an empty port field, the stored port becomes the selected protocol default. Generated URLs omit `:443` for HTTPS and `:80` for HTTP.
 
 ### Loading an existing backend configuration
 
-The current schema version is 1. The loader reads a blob of exactly `sizeof(BackendConfigList)` and validates its header and records. An incompatible size or schema causes the firmware to write the default backend configuration. An upgrade that changes the stored layout can therefore clear configured upload destinations.
+The current list schema version is 1. The loader validates the list header and records. An invalid existing `upload_cfg` reports a load error and boot uses in-memory defaults for the backend list.
 
 ---
 
-## `air360_cred` — Air360 API credentials
-
-Air360 API upload credentials are stored separately from `backend_cfg` and other
-editable configuration blobs.
-
-| Key | Type | Purpose |
-|-----|------|---------|
-| `air360_us` | NVS string | Firmware-generated or user-entered Air360 API upload secret |
+### Air360 API credentials
 
 The secret format is `air360_us_v1_` followed by 43 base64url characters. It is
 used only for Air360 API registration and ingest. It is not rendered in status
@@ -362,12 +360,11 @@ ingest requests.
 
 ---
 
-## `osem_map` — `OpenSenseMapMappingTable`
+### `OpenSenseMapMappingTable`
 
 The openSenseMap adapter posts measurements with the canonical API, keyed by
 openSenseMap sensor ID. The device-side mapping from each Air360 reading to a box
-sensor ID is stored in its own blob (namespace `air360`, key `osem_map`) rather
-than inside `BackendRecord`, so it does not bloat the five-slot backend array.
+sensor ID is stored once alongside the backend list in `upload_cfg`.
 
 ```c
 struct OpenSenseMapMapping {
@@ -384,12 +381,7 @@ struct OpenSenseMapMappingTable {
 };
 ```
 
-`OpenSenseMapMappingRepository` caches the table behind a mutex and writes
-through on save (like `air360_cred`). The web task saves it from the Backends
-form; the upload task loads it each cycle through
-`BackendDeliveryContext::opensensemap_mappings`. A missing or
-schema-incompatible blob loads as an empty table (no readings mapped, nothing
-uploaded) rather than being an error.
+`OpenSenseMapMappingRepository` caches the table behind a mutex. The upload task reads it through `BackendDeliveryContext::opensensemap_mappings`. If `upload_cfg` is missing, the repository returns an empty table.
 
 ---
 

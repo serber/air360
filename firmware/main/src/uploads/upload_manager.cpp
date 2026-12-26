@@ -73,13 +73,8 @@ void UploadManager::start(
     opensensemap_mappings_ = &opensensemap_mappings;
 }
 
-esp_err_t UploadManager::applyConfig(const BackendConfigList& config) {
-    struct PreservedBackendState {
-        std::uint32_t id = 0U;
-        std::uint64_t acknowledged_sample_id = 0U;
-        std::uint64_t enabled_at_uptime_ms = 0U;
-        bool was_enabled = false;
-    };
+esp_err_t UploadManager::applyConfig(
+    const BackendConfigList& config, const PersistConfigFn& persist) {
     // Stop first: an in-flight request may still succeed and advance a
     // backend's acknowledged cursor until the task exits. Snapshotting before
     // that would hand the rebuilt backend a stale cursor and resend the window.
@@ -93,36 +88,39 @@ esp_err_t UploadManager::applyConfig(const BackendConfigList& config) {
         return stop_err;
     }
 
-    std::vector<PreservedBackendState> preserved;
-    lock();
-    preserved.reserve(backends_.size());
-    for (const auto& backend : backends_) {
-        preserved.push_back(PreservedBackendState{
-            backend.snapshot.id,
-            backend.acknowledged_sample_id,
-            backend.snapshot.enabled_at_uptime_ms,
-            backend.snapshot.enabled,
-        });
+    if (persist) {
+        const esp_err_t persist_err = persist();
+        if (persist_err != ESP_OK) {
+            lock();
+            const esp_err_t restart_err = startLocked();
+            unlock();
+            if (restart_err != ESP_OK) {
+                ESP_LOGE(kTag, "Failed to resume previous upload config: %s", esp_err_to_name(restart_err));
+            }
+            return persist_err;
+        }
     }
-    unlock();
 
     std::vector<ManagedBackend> next_backends = buildManagedBackends(config);
+    lock();
     for (auto& backend : next_backends) {
-        for (const auto& previous : preserved) {
-            if (previous.id != backend.snapshot.id) {
+        for (auto& previous : backends_) {
+            if (previous.snapshot.id != backend.snapshot.id) {
                 continue;
             }
             backend.acknowledged_sample_id = previous.acknowledged_sample_id;
-            // Preserve original warmup start so reconfiguring an already-enabled
-            // backend does not reset its "first attempt" deadline.
-            if (previous.was_enabled && backend.snapshot.enabled) {
-                backend.snapshot.enabled_at_uptime_ms = previous.enabled_at_uptime_ms;
+            if (previous.snapshot.enabled && backend.snapshot.enabled) {
+                backend.snapshot.enabled_at_uptime_ms = previous.snapshot.enabled_at_uptime_ms;
+                backend.inflight_last_sample_id = previous.inflight_last_sample_id;
+                backend.inflight_batch_id = previous.inflight_batch_id;
+                backend.inflight_batch_unix_ms = previous.inflight_batch_unix_ms;
+                backend.inflight_sample_ids = std::move(previous.inflight_sample_ids);
+                backend.inflight_samples = std::move(previous.inflight_samples);
             }
             break;
         }
     }
 
-    lock();
     backends_ = std::move(next_backends);
     cycle_interval_ms_ = config.upload_interval_ms;
     next_cycle_time_ms_ = uptimeMilliseconds();
@@ -147,7 +145,12 @@ esp_err_t UploadManager::stop() {
             pdTRUE,
             pdFALSE,
             pdMS_TO_TICKS(kStopTimeoutMs));
-        if ((bits & kTaskStoppedBit) == 0U) {
+        // Acknowledge the stop only after the worker releases the manager mutex.
+        lock();
+        const bool still_running = task_ != nullptr;
+        stop_requested_.store(false, std::memory_order_release);
+        unlock();
+        if ((bits & kTaskStoppedBit) == 0U && still_running) {
             ESP_LOGE(
                 kTag,
                 "Timed out waiting for upload manager task to stop (%" PRIu32 " ms)",
@@ -156,7 +159,6 @@ esp_err_t UploadManager::stop() {
         }
     }
 
-    stop_requested_.store(false, std::memory_order_release);
     return ESP_OK;
 }
 
@@ -253,7 +255,14 @@ void UploadManager::taskMain() {
         std::vector<std::size_t> due_indices;
 
         lock();
-        const bool stop_requested = stop_requested_.load(std::memory_order_acquire);
+        if (stopRequested()) {
+            esp_task_wdt_delete(nullptr);
+            task_ = nullptr;
+            xEventGroupSetBits(lifecycle_events_, kTaskStoppedBit);
+            unlock();
+            vTaskDelete(nullptr);
+            return;
+        }
         due_indices.reserve(backends_.size());
         for (std::size_t index = 0; index < backends_.size(); ++index) {
             const auto& backend = backends_[index];
@@ -267,10 +276,6 @@ void UploadManager::taskMain() {
             }
         }
         unlock();
-
-        if (stop_requested) {
-            break;
-        }
 
         if (!has_active_backend ||
             due_indices.empty() ||
@@ -298,6 +303,8 @@ void UploadManager::taskMain() {
                 std::vector<std::uint64_t> upload_sample_ids;
                 std::vector<MeasurementSample> upload_samples;
                 bool had_retry_window = false;
+                std::uint64_t batch_id = 0U;
+                std::int64_t batch_unix_ms = 0;
 
                 lock();
                 if (index < backends_.size()) {
@@ -311,6 +318,8 @@ void UploadManager::taskMain() {
                         base_snapshot = backend.snapshot;
                         acknowledged_sample_id = backend.acknowledged_sample_id;
                         inflight_last_sample_id = backend.inflight_last_sample_id;
+                        batch_id = backend.inflight_batch_id;
+                        batch_unix_ms = backend.inflight_batch_unix_ms;
                         upload_sample_ids = backend.inflight_sample_ids;
                         upload_samples = backend.inflight_samples;
                         had_retry_window = !backend.inflight_samples.empty();
@@ -378,8 +387,25 @@ void UploadManager::taskMain() {
                         next_state = BackendRuntimeState::kError;
                         last_error = std::move(network_error);
                         ++next_retry_count;
+                    } else if (unix_ms <= 0) {
+                        aggregate_result = UploadResultClass::kNoNetwork;
+                        next_state = BackendRuntimeState::kError;
+                        last_error = "Unix time is not valid yet.";
+                        ++next_retry_count;
                     } else {
-                        MeasurementBatch batch = buildMeasurementBatch(attempt_now_ms, upload_samples);
+                        if (batch_id == 0U) {
+                            batch_id = std::max(last_batch_id_ + 1U,
+                                                static_cast<std::uint64_t>(unix_ms));
+                            last_batch_id_ = batch_id;
+                            batch_unix_ms = unix_ms;
+
+                            lock();
+                            backends_[index].inflight_batch_id = batch_id;
+                            backends_[index].inflight_batch_unix_ms = batch_unix_ms;
+                            unlock();
+                        }
+                        MeasurementBatch batch = buildMeasurementBatch(
+                            attempt_now_ms, batch_id, batch_unix_ms, upload_samples);
                         if (batch.empty()) {
                             aggregate_result = UploadResultClass::kNoData;
                             next_state = BackendRuntimeState::kIdle;
@@ -491,6 +517,8 @@ void UploadManager::taskMain() {
                 if (acknowledge_window) {
                     backend.acknowledged_sample_id = updated_acknowledged_sample_id;
                     backend.inflight_last_sample_id = 0U;
+                    backend.inflight_batch_id = 0U;
+                    backend.inflight_batch_unix_ms = 0;
                     backend.inflight_sample_ids.clear();
                     backend.inflight_samples.clear();
                 }
@@ -500,8 +528,9 @@ void UploadManager::taskMain() {
                     if (backend.first_failure_uptime_ms == 0U) {
                         backend.first_failure_uptime_ms = attempt_now_ms > 0U ? attempt_now_ms : 1U;
                     }
+                    ++backend.backend_failure_count;
                     if (shouldDemoteBackendToBestEffort(
-                            next_retry_count,
+                            backend.backend_failure_count,
                             backend.first_failure_uptime_ms,
                             attempt_now_ms)) {
                         backend.snapshot.best_effort = true;
@@ -513,6 +542,7 @@ void UploadManager::taskMain() {
                     aggregate_result == UploadResultClass::kSuccess ||
                     aggregate_result == UploadResultClass::kNoData) {
                     backend.first_failure_uptime_ms = 0U;
+                    backend.backend_failure_count = 0U;
                     backend.snapshot.best_effort = false;
                     backend.snapshot.best_effort_since_uptime_ms = 0U;
                 }
@@ -525,6 +555,8 @@ void UploadManager::taskMain() {
                     backend.acknowledged_sample_id =
                         std::max(backend.acknowledged_sample_id, inflight_last_sample_id);
                     backend.inflight_last_sample_id = 0U;
+                    backend.inflight_batch_id = 0U;
+                    backend.inflight_batch_unix_ms = 0;
                     backend.inflight_sample_ids.clear();
                     backend.inflight_samples.clear();
                 }
@@ -634,13 +666,6 @@ void UploadManager::taskMain() {
         static_cast<void>(ulTaskNotifyTake(pdTRUE, kUploadLoopDelay));
         resetUploadTaskWatchdog("loop wait");
     }
-
-    lock();
-    task_ = nullptr;
-    unlock();
-    esp_task_wdt_delete(nullptr);
-    xEventGroupSetBits(lifecycle_events_, kTaskStoppedBit);
-    vTaskDelete(nullptr);
 }
 
 }  // namespace air360

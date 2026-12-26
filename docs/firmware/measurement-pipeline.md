@@ -213,6 +213,7 @@ With 3 sensors each polling every 5 seconds, the queue accumulates ~36 samples/m
 
 - `acknowledged_sample_id` — highest sample ID that backend has fully accepted
 - `inflight_sample_ids` / `inflight_samples` — retry window currently reserved for that backend
+- `inflight_batch_id` / `inflight_batch_unix_ms` — ID and Unix timestamp assigned at first delivery and reused on retry
 - `next_action_time_ms` — real next attempt time for that backend
 
 For a backend without an existing retry window, `UploadManager` asks the store for:
@@ -293,7 +294,7 @@ The prune decision is centralized in `upload_prune_policy` and exposed through `
 
 `kNoNetwork` is not counted as a backend-specific failure for best-effort demotion because it reflects the shared uplink state rather than one broken destination.
 
-If a backend fails, the **same samples for that backend** are retried on the next scheduled attempt. This keeps at-least-once delivery semantics per backend, while avoiding the previous global restore that blocked healthy backends behind one degraded destination.
+If a backend fails, the **same samples for that backend** are retried on the next scheduled attempt. Air360 API retries reuse the same request URL so the server can deduplicate an accepted batch after a lost response. Other adapters keep their own delivery semantics.
 
 After a backend is demoted to best-effort, it no longer blocks queue retirement. Backend-specific upload failures for a best-effort backend skip that backend's current window, increment `missed_sample_count`, and move its local cursor forward so the next attempt can try newer retained samples. A later `kSuccess` or `kNoData` clears best-effort status and returns the backend to the quorum.
 

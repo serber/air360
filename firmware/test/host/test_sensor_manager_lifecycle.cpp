@@ -2,6 +2,7 @@
 // scriptable fake sensor registry. Covers start/stop/Apply, the
 // after-network startup phase, poll-failure re-init, stop during a slow poll,
 // and the sample-freshness rule (#75).
+#include "air360/sensors/sensor_config_store.hpp"
 #include "air360/sensors/sensor_manager.hpp"
 
 #include <chrono>
@@ -211,6 +212,52 @@ void testCachedSampleIsQueuedOnce() {
     require(manager.stop() == ESP_OK, "stop");
 }
 
+void testApplyWaitsForMaintenanceCompletion(bool action_changed) {
+    fake_sensors::reset();
+    auto& sensor = fake_sensors::behaviour(1U);
+    sensor.pause_poll = true;
+    auto sensor_record = record(1U, SensorType::kIna219);
+    sensor_record.pending_maintenance_action = 1U;
+    const auto base = config({sensor_record});
+    auto staged = base;
+    staged.sensors[0].poll_interval_ms += 1000U;
+    if (action_changed) {
+        staged.sensors[0].pending_maintenance_action = 2U;
+    }
+
+    air360::SensorConfigStore store;
+    store.reset(base, [](const SensorConfigList&) { return ESP_OK; });
+    SensorManager manager;
+    manager.setMaintenanceActionClearedHandler([&](std::uint32_t id, std::uint32_t generation) {
+        bool cleared = false;
+        require(store.clearMaintenanceAction(id, generation, cleared) == ESP_OK && cleared,
+                "in-flight completion is recorded for the live generation");
+        // Pause the first poll of the replacement driver for inspection.
+        sensor.pause_poll = true;
+    });
+    require(manager.applyConfig(base, store.generation()) == ESP_OK, "initial sensor config");
+    advanceToNextPoll();
+    require(waitUntil([&] { return sensor.poll_calls.load() == 1; }), "maintenance poll is in flight");
+
+    const auto notifications_before = freertos_test::notifications_sent.load();
+    esp_err_t apply_err = ESP_FAIL;
+    std::thread apply([&] {
+        apply_err = manager.applyConfig(staged, 0U, [&](std::uint32_t& generation) {
+            return store.replace(staged, base, generation);
+        });
+    });
+    require(waitUntil([&] { return freertos_test::notifications_sent.load() > notifications_before; }),
+            "Apply has requested that the old task stop");
+    sensor.pause_poll = false;
+    apply.join();
+    require(apply_err == ESP_OK, "Apply succeeds");
+    require(waitUntil([&] { return sensor.init_calls.load() == 2; }), "replacement initialized");
+    require(sensor.last_pending_action.load() == (action_changed ? 2U : 0U),
+            "unchanged action stays cleared; explicit replacement survives");
+    sensor.pause_poll = false;
+    require(manager.stop() == ESP_OK, "stop");
+}
+
 }  // namespace
 
 int main() {
@@ -220,6 +267,8 @@ int main() {
     testStopDuringSlowPoll();
     testPollFailuresTriggerReinit();
     testCachedSampleIsQueuedOnce();
+    testApplyWaitsForMaintenanceCompletion(false);
+    testApplyWaitsForMaintenanceCompletion(true);
     std::cout << "sensor manager lifecycle tests passed\n";
     return 0;
 }

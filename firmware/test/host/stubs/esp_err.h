@@ -30,3 +30,5 @@ inline const char* esp_err_to_name(esp_err_t err) {
             return "ESP_ERR_UNKNOWN";
     }
 }
+
+#define ESP_ERROR_CHECK_WITHOUT_ABORT(expression) static_cast<void>(expression)

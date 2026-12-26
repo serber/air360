@@ -273,8 +273,7 @@ PUT {scheme}://{host}{:port}{path}
 
 Before the first upload cycle, the Air360 API adapter runs an internal registration step from `deliver()` to register the device with the backend. This step runs once per firmware boot and sets a `registered_` atomic flag on success; subsequent cycles skip it.
 
-The adapter requires an Air360 upload secret stored in the separate
-`air360_cred` NVS namespace. The Backends page can generate a new secret or let
+The adapter requires an Air360 upload secret stored in `upload_cfg`. The Backends page can generate a new secret or let
 the user paste a previously saved one. Once stored, the page shows a configured
 state with a masked preview and requires an explicit replacement action before
 submitting a new secret. Registration sends only `upload_secret_hash`; batch
@@ -509,7 +508,7 @@ Set `CONFIG_AIR360_LOG_OPENSENSEMAP_HTTP=y` (Kconfig, default off) to log the re
 
 ### Sensor-ID mapping
 
-Each Air360 reading is identified by its `(sensor_type, value_kind)` pair and bound to one openSenseMap sensor ID (a 24-character hex ObjectId) that the user created on the box. The mapping table is persisted in its own NVS blob (`air360/osem_map`) by `OpenSenseMapMappingRepository`, kept out of `BackendRecord` so it does not bloat the five-slot backend array. It is delivered to the adapter through `BackendDeliveryContext::opensensemap_mappings` (mirroring the Air360 credential repository). See `firmware/main/include/air360/uploads/opensensemap_mapping.hpp`.
+Each Air360 reading is identified by its `(sensor_type, value_kind)` pair and bound to one openSenseMap sensor ID (a 24-character hex ObjectId) that the user created on the box. The mapping table is stored once alongside the backend list in `air360/upload_cfg` and cached by `OpenSenseMapMappingRepository`. It is delivered to the adapter through `BackendDeliveryContext::opensensemap_mappings` (mirroring the Air360 credential repository). See `firmware/main/include/air360/uploads/opensensemap_mapping.hpp`.
 
 The Backends page renders one input per **live** `(sensor model, phenomenon)` reading — the set is derived from the measurement store (which value kinds each sensor currently emits), joined to the sensor model via the runtime sensor list. A **Fetch sensors from openSenseMap** button calls the device route `GET /api/opensensemap/box-sensors`, which server-side fetches the box document and returns it verbatim; the browser matches each box sensor to a reading by `title`/`sensorType` and pre-fills the sensor IDs (`WebServer::handleOpenSenseMapBoxSensors`). See [web-ui.md](web-ui.md).
 

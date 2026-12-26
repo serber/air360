@@ -6,15 +6,12 @@
 #include <utility>
 
 #include "air360/crypto_utils.hpp"
+#include "air360/uploads/backend_config_repository.hpp"
 #include "esp_random.h"
-#include "nvs.h"
 
 namespace air360 {
 
 namespace {
-
-constexpr char kNamespace[] = "air360_cred";
-constexpr char kSecretKey[] = "air360_us";
 
 bool isBase64UrlChar(char ch) {
     return (ch >= 'A' && ch <= 'Z') ||
@@ -99,35 +96,12 @@ esp_err_t Air360ApiCredentialRepository::loadUploadSecret(
     return ESP_OK;
 }
 
-esp_err_t Air360ApiCredentialRepository::saveUploadSecret(const std::string& secret) const {
-    if (!isValidAir360UploadSecret(secret)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (mutex_ == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
+void Air360ApiCredentialRepository::publishCommitted(const std::string& secret) const {
     xSemaphoreTake(mutex_, portMAX_DELAY);
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        xSemaphoreGive(mutex_);
-        return err;
-    }
-
-    err = nvs_set_str(handle, kSecretKey, secret.c_str());
-    if (err == ESP_OK) {
-        err = nvs_commit(handle);
-    }
-    nvs_close(handle);
-    if (err == ESP_OK) {
-        cached_upload_secret_ = secret;
-        cached_upload_secret_found_ = true;
-        cache_loaded_ = true;
-    }
+    cached_upload_secret_ = secret;
+    cached_upload_secret_found_ = !secret.empty();
+    cache_loaded_ = true;
     xSemaphoreGive(mutex_);
-    return err;
 }
 
 bool Air360ApiCredentialRepository::hasUploadSecret() const {
@@ -148,60 +122,14 @@ esp_err_t Air360ApiCredentialRepository::ensureCacheLoaded() const {
     }
 
     std::string secret;
-    bool found = false;
-    const esp_err_t err = loadUploadSecretFromNvs(secret, found);
+    const esp_err_t err = BackendConfigRepository::loadSettingsParts(&secret, nullptr);
     if (err == ESP_OK) {
         cached_upload_secret_ = std::move(secret);
-        cached_upload_secret_found_ = found;
+        cached_upload_secret_found_ = !cached_upload_secret_.empty();
         cache_loaded_ = true;
     }
     xSemaphoreGive(mutex_);
     return err;
-}
-
-esp_err_t Air360ApiCredentialRepository::loadUploadSecretFromNvs(
-    std::string& out_secret,
-    bool& found) const {
-    out_secret.clear();
-    found = false;
-
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        return ESP_OK;
-    }
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    std::size_t required = 0U;
-    err = nvs_get_str(handle, kSecretKey, nullptr, &required);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        nvs_close(handle);
-        return ESP_OK;
-    }
-    if (err != ESP_OK) {
-        nvs_close(handle);
-        return err;
-    }
-
-    std::string value(required, '\0');
-    err = nvs_get_str(handle, kSecretKey, value.data(), &required);
-    nvs_close(handle);
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    if (!value.empty() && value.back() == '\0') {
-        value.pop_back();
-    }
-    if (!isValidAir360UploadSecret(value)) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    out_secret = std::move(value);
-    found = true;
-    return ESP_OK;
 }
 
 }  // namespace air360

@@ -99,7 +99,7 @@ Steps execute sequentially in the main task. There is no parallelism at this sta
 | 3/12 | Initialize network core (`netif` + event loop) | **Yes** | `App::bootSystem` | Red LED on failure; enters `runFailedBootLoop` |
 | 4/12 | Load or create `device_cfg` | No | `PlatformLayer::boot` | `boot_count` incremented; `StatusService` updated |
 | 5/12 | Load or create `sensor_cfg`; start sensor task | No | `DataLayer::bootSensors` | **`air360_sensor` task spawned**; only `kBeforeNetwork` sensors poll, the rest park in `kDeferred` |
-| 6/12 | Load or create `backend_cfg` | No | `DataLayer::bootBackends` | — |
+| 6/12 | Load or create `upload_cfg` | No | `DataLayer::bootBackends` | — |
 | 7/12 | Evaluate power gate | No (may **deep-sleep**) | `App::bootPowerGate` | Waits for the first INA bus-voltage sample; below threshold → LED off, `esp_deep_sleep_start()`, boot never reaches step 8 |
 | 8/12 | Load or create `cellular_cfg`; init and start `CellularManager` | No | `NetworkLayer::bootCellular` | **`cellular` task spawned** if `enabled != 0` |
 | 9/12 | Resolve network mode (cellular or Wi-Fi / setup AP) | No | `NetworkLayer::bootWifi` | `StatusService` updated with network and cellular state |
@@ -196,7 +196,7 @@ A parked sensor reports runtime state `kDeferred`, which the health check treats
 
 ### Step 6 — Load or create backend config
 
-`BackendConfigRepository::loadOrCreate()` reads the `backend_cfg` blob. If not found or invalid, defaults are written and used.
+`BackendConfigRepository::loadOrCreate()` reads `upload_cfg`. If the record is missing, it writes defaults with all upload backends disabled, an empty Air360 upload secret, and an empty mapping table.
 
 Config load failure is **non-fatal** — in-memory defaults are used.
 
