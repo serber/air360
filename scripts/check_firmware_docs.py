@@ -17,20 +17,53 @@ REQUIRED_HEADERS = (
     "## Read next",
 )
 
+AGENT_SCOPES = (Path("."), Path("firmware"), Path("backend"), Path("portal"), Path("pcb/air360_v2"))
+SKILLS_DIR = REPO_ROOT / ".agents" / "skills"
+CLAUDE_SKILLS_DIR = REPO_ROOT / ".claude" / "skills"
+
 
 def iter_markdown_files() -> list[Path]:
     files = [
-        REPO_ROOT / "CLAUDE.md",
-        REPO_ROOT / "firmware" / "CLAUDE.md",
+        REPO_ROOT / "README.md",
         REPO_ROOT / "firmware" / "README.md",
+        REPO_ROOT / "docs" / "README.md",
+        REPO_ROOT / "docs" / "agent-workflows.md",
     ]
+    files.extend(REPO_ROOT / scope / "AGENTS.md" for scope in AGENT_SCOPES)
+    files.extend(sorted(SKILLS_DIR.rglob("*.md")))
     files.extend(sorted((REPO_ROOT / "docs" / "firmware").rglob("*.md")))
     return files
+
+
+def check_agent_entrypoints() -> list[str]:
+    errors: list[str] = []
+    for scope in AGENT_SCOPES:
+        shim = REPO_ROOT / scope / "CLAUDE.md"
+        if not shim.is_file() or shim.read_text(encoding="utf-8").strip() != "@AGENTS.md":
+            errors.append(f"{shim.relative_to(REPO_ROOT)} must import its neighboring AGENTS.md")
+
+    skills = {path.parent.name for path in SKILLS_DIR.glob("*/SKILL.md")}
+    if not skills:
+        errors.append("No canonical skills found under .agents/skills")
+    aliases = {path.name for path in CLAUDE_SKILLS_DIR.glob("*") if not path.name.startswith(".")}
+    for name in sorted(skills | aliases):
+        alias = CLAUDE_SKILLS_DIR / name
+        expected = Path("../../.agents/skills") / name
+        linked = alias.is_symlink() and alias.readlink() == expected
+        if sys.platform == "win32" and not linked and alias.is_file():
+            # Git can check out a symlink as a text file on Windows.
+            linked = alias.read_text(encoding="utf-8").strip() == expected.as_posix()
+        if name not in skills or not linked:
+            errors.append(f"{alias.relative_to(REPO_ROOT)} must link to the canonical skill at {expected}")
+    return errors
 
 
 def check_links(files: list[Path]) -> list[str]:
     errors: list[str] = []
     for path in files:
+        if not path.is_file():
+            errors.append(f"Missing documentation: {path.relative_to(REPO_ROOT)}")
+            continue
         text = path.read_text(encoding="utf-8")
         for line_no, line in enumerate(text.splitlines(), start=1):
             for raw_target in LINK_RE.findall(line):
@@ -91,6 +124,7 @@ def main() -> int:
     files = iter_markdown_files()
     errors: list[str] = []
     errors.extend(check_links(files))
+    errors.extend(check_agent_entrypoints())
     errors.extend(check_headers())
     errors.extend(check_sensor_index())
     errors.extend(check_adr_index())
