@@ -165,6 +165,67 @@ void testCorruptBlobFallsBackToDefaults() {
     require(!loaded && defaults, "wrong blob size is replaced with defaults");
 }
 
+void testCombinedSettingsMigrateAndKeepStorageAndCachesCoherent() {
+    resetNvs();
+    bool loaded = false;
+    bool defaults = false;
+    BackendConfigList config = loadFresh(loaded, defaults);
+    const auto old_secret = std::string(air360::kAir360UploadSecretPrefix) + std::string(43U, 'A');
+    const auto new_secret = std::string(air360::kAir360UploadSecretPrefix) + std::string(43U, 'B');
+    air360::OpenSenseMapMappingTable old_table{};
+    auto& entry = old_table.entries[old_table.entry_count++];
+    entry.sensor_type = air360::SensorType::kSht4x;
+    entry.value_kind = air360::SensorValueKind::kTemperatureC;
+    std::strcpy(entry.sensor_id, "0123456789abcdef01234567");
+    require(nvs_set_blob(1U, "osem_map", &old_table, sizeof(old_table)) == ESP_OK, "seed legacy mappings");
+    require(nvs_set_str(1U, "air360_us", old_secret.c_str()) == ESP_OK, "seed legacy secret");
+
+    air360::Air360ApiCredentialRepository credentials;
+    air360::OpenSenseMapMappingRepository mappings;
+    air360::OpenSenseMapMappingTable table{};
+    require(mappings.load(table) == ESP_OK && table.entry_count == 1U, "load legacy mappings");
+    BackendConfigRepository repo;
+    config.upload_interval_ms = 300000U;
+    require(repo.saveSettings(config, "", table, credentials, mappings) == ESP_OK,
+            "migrate while preserving the previous secret and mappings");
+
+    const auto checkSettings = [&](std::uint32_t interval, const std::string& secret, unsigned count) {
+        require(loadFresh(loaded, defaults).upload_interval_ms == interval, "reboot loads bundle");
+        air360::Air360ApiCredentialRepository fresh_credentials;
+        air360::OpenSenseMapMappingRepository fresh_mappings;
+        for (const auto* repository : {&credentials, &fresh_credentials}) {
+            std::string actual;
+            bool found = false;
+            require(repository->loadUploadSecret(actual, found) == ESP_OK && found && actual == secret,
+                    "live and rebooted credentials match");
+        }
+        for (const auto* repository : {&mappings, &fresh_mappings}) {
+            air360::OpenSenseMapMappingTable actual{};
+            require(repository->load(actual) == ESP_OK && actual.entry_count == count,
+                    "live and rebooted mappings match");
+        }
+    };
+    checkSettings(300000U, old_secret, 1U);
+    config.upload_interval_ms = 600000U;
+    auto invalid_table = table;
+    invalid_table.entries[0].sensor_id[0] = 'z';
+    const unsigned writes_before = nvs_test::writes;
+    require(repo.saveSettings(config, new_secret, invalid_table, credentials, mappings) == ESP_ERR_INVALID_ARG,
+            "reject invalid table before replacing any setting");
+    require(nvs_test::writes == writes_before, "invalid submission makes no writes");
+
+    nvs_test::fail_write = true;
+    require(repo.saveSettings(config, new_secret, {}, credentials, mappings) != ESP_OK, "propagate write failure");
+    nvs_test::fail_write = false;
+    checkSettings(300000U, old_secret, 1U);
+
+    nvs_test::fail_commit = true;
+    require(repo.saveSettings(config, new_secret, {}, credentials, mappings) == ESP_OK,
+            "an already-visible complete record is published after a commit error");
+    nvs_test::fail_commit = false;
+    checkSettings(600000U, new_secret, 0U);
+}
+
 }  // namespace
 
 int main() {
@@ -174,6 +235,7 @@ int main() {
     testWriteFailurePropagatesAndKeepsOldConfig();
     testStoredNonFiniteLocationIsSanitizedNotDiscarded();
     testCorruptBlobFallsBackToDefaults();
+    testCombinedSettingsMigrateAndKeepStorageAndCachesCoherent();
     std::cout << "backend config repository tests passed\n";
     return 0;
 }

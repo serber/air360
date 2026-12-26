@@ -1,5 +1,6 @@
 // UploadManager lifecycle on emulated FreeRTOS tasks with the real backend
 // registry, uploaders and UploadTransport over the scripted HTTP stub.
+#include "air360/uploads/backend_config_repository.hpp"
 #include "air360/uploads/upload_manager.hpp"
 #include "air360/time_utils.hpp"
 
@@ -137,6 +138,16 @@ void testDeliversAndStops() {
             "failing backend attempts delivery");
     require(harness.store.pendingCount() == 1U,
             "sample stays queued while the failing backend has not acknowledged it");
+    auto disabled = twoBackends();
+    for (auto& backend : disabled.backends) {
+        backend.enabled = 0U;
+    }
+    require(harness.manager.applyConfig(disabled, [] { return ESP_FAIL; }) == ESP_FAIL,
+            "persistence failure aborts Apply");
+    recordSample(harness.store, 1U, 4101.5F);
+    esp_timer_test::advanceMs(120000);
+    require(waitUntil([] { return requestsTo("fast.test", "4101.5") == 1; }),
+            "the prior backend configuration resumes after a failed save");
     require(harness.manager.stop() == ESP_OK, "stop is acknowledged");
 }
 
@@ -202,6 +213,79 @@ void testNoUplinkNoRequests() {
     require(harness.manager.stop() == ESP_OK, "stop");
 }
 
+void testAir360RetryReusesBatchId() {
+    http_test::reset();
+    Harness harness;
+    auto config = twoBackends();
+    for (auto& backend : config.backends) {
+        backend.enabled = backend.backend_type == BackendType::kAir360Api;
+        if (backend.enabled) {
+            backend.latitude = 55.0F;
+            backend.longitude = 37.0F;
+        }
+    }
+    const auto secret = air360::generateAir360UploadSecret();
+    require(air360::BackendConfigRepository{}.saveSettings(
+                config, secret, {}, harness.credentials, harness.mappings) == ESP_OK,
+            "save upload settings");
+
+    {
+        std::lock_guard guard(http_test::mutex);
+        http_test::status_by_url_substring = {{"/batches/", 500}};
+    }
+    recordSample(harness.store, 1U, 22.5F);
+    require(harness.manager.applyConfig(config) == ESP_OK, "apply Air360 config");
+    esp_timer_test::advanceMs(120000);
+    require(waitUntil([] { return requestsTo("/batches/") == 1; }), "first PUT fails");
+    require(harness.manager.applyConfig(config) == ESP_OK, "apply while retry window is retained");
+    {
+        std::lock_guard guard(http_test::mutex);
+        http_test::status_by_url_substring.clear();
+    }
+    recordSample(harness.store, 1U, 23.5F);
+    esp_timer_test::advanceMs(120000);
+    require(waitUntil([] { return requestsTo("/batches/") == 3; }),
+            "retry succeeds and the next window drains");
+    require(harness.manager.stop() == ESP_OK, "stop");
+    std::vector<http_test::Request> batches;
+    {
+        std::lock_guard guard(http_test::mutex);
+        for (const auto& request : http_test::requests) {
+            if (request.url.find("/batches/") != std::string::npos) {
+                batches.push_back(request);
+            }
+        }
+    }
+    require(batches[0].url == batches[1].url && batches[0].body == batches[1].body,
+            "retry uses the same ID and body");
+    require(batches[1].url != batches[2].url, "distinct windows have distinct IDs");
+}
+
+void testOnlyBackendFailuresCountTowardDemotion() {
+    http_test::reset();
+    {
+        std::lock_guard guard(http_test::mutex);
+        http_test::status_by_url_substring = {{"influx.test", 500}};
+    }
+    Harness harness;
+    const auto status = [&] {
+        air360::BackendStatusSnapshot snapshot;
+        harness.manager.backendStatus(BackendType::kInfluxDb, snapshot);
+        return snapshot;
+    };
+    recordSample(harness.store, 1U, 24.5F);
+    require(harness.manager.applyConfig(twoBackends()) == ESP_OK, "apply two backends");
+    for (unsigned attempt = 1U; attempt <= 8U; ++attempt) {
+        fake_network::uplink_ready = attempt == 1U || attempt >= 5U;
+        esp_timer_test::advanceMs(700000);
+        require(waitUntil([&] { return status().retry_count == attempt; }), "upload attempt finishes");
+        require(status().best_effort == (attempt == 8U),
+                "only five actual backend failures demote the backend");
+    }
+    require(status().missed_sample_count == 1U, "demoted backend counts its skipped window");
+    require(harness.manager.stop() == ESP_OK, "stop");
+}
+
 }  // namespace
 
 int main() {
@@ -209,6 +293,8 @@ int main() {
     testDeliversAndStops();
     testApplyDuringInflightRequestDoesNotResend();
     testNoUplinkNoRequests();
+    testAir360RetryReusesBatchId();
+    testOnlyBackendFailuresCountTowardDemotion();
     std::cout << "upload manager lifecycle tests passed\n";
     return 0;
 }

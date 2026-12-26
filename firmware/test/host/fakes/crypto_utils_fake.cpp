@@ -1,8 +1,7 @@
 // Host replacement for main/src/crypto_utils.cpp, which is built on mbedTLS.
-// Base64 is implemented for real (small and deterministic); SHA-256 is not
-// available on the host and reports failure so a test that reaches it fails
-// loudly instead of silently using a fake digest.
+// Base64 uses the native implementation below; SHA-256 uses host libcrypto.
 #include "air360/crypto_utils.hpp"
+#include <openssl/evp.h>
 
 namespace air360 {
 namespace {
@@ -49,8 +48,10 @@ bool encodeBase64UrlNoPadding(
     return encode(data, size, out_encoded, true);
 }
 
-bool sha256Digest(std::string_view, std::array<std::uint8_t, kSha256DigestBytes>&) {
-    return false;
+bool sha256Digest(std::string_view input, std::array<std::uint8_t, kSha256DigestBytes>& digest) {
+    unsigned size = 0U;
+    return EVP_Digest(input.data(), input.size(), digest.data(), &size, EVP_sha256(), nullptr) == 1 &&
+           size == digest.size();
 }
 
 }  // namespace air360

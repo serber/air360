@@ -184,23 +184,22 @@ esp_err_t WebServer::handleSensors(httpd_req_t* request) {
     SensorRegistry registry;
 
     if (action == "apply") {
-        // Persist and publish atomically with maintenance-completion updates;
-        // staged_sensor_config_ holds the accepted (merged) config afterwards.
-        std::uint32_t config_generation = 0U;
-        const esp_err_t save_err = server->sensor_config_store_->replace(
-            server->staged_sensor_config_,
-            server->staged_sensor_base_,
-            config_generation);
-        if (save_err != ESP_OK) {
-            return respond(
-                std::string("Failed to save sensor configuration: ") + esp_err_to_name(save_err),
-                true);
-        }
-
-        server->staged_sensor_base_ = server->staged_sensor_config_;
+        bool saved = false;
         const esp_err_t apply_err = server->sensor_manager_->applyConfig(
             server->staged_sensor_config_,
-            config_generation);
+            0U,
+            [&](std::uint32_t& generation) {
+                const esp_err_t err = server->sensor_config_store_->replace(
+                    server->staged_sensor_config_, server->staged_sensor_base_, generation);
+                saved = err == ESP_OK;
+                return err;
+            });
+        if (!saved) {
+            return respond(
+                std::string("Sensor configuration was not saved: ") + esp_err_to_name(apply_err),
+                true);
+        }
+        server->staged_sensor_base_ = server->staged_sensor_config_;
         server->has_pending_sensor_changes_ = false;
         if (apply_err != ESP_OK) {
             return respond(
@@ -593,19 +592,6 @@ esp_err_t WebServer::handleBackends(httpd_req_t* request) {
         }
     }
 
-    if (!submitted_air360_secret.empty()) {
-        const esp_err_t secret_err =
-            server->air360_api_credentials_ != nullptr
-                ? server->air360_api_credentials_->saveUploadSecret(submitted_air360_secret)
-                : ESP_ERR_INVALID_STATE;
-        if (secret_err != ESP_OK) {
-            return respond(
-                std::string("Air360 upload secret save failed: ") + esp_err_to_name(secret_err),
-                true);
-        }
-        air360_secret_preview = loadAir360UploadSecretPreview(server->air360_api_credentials_);
-    }
-
     // openSenseMap sensor-ID mappings are submitted as osemmap-<type>-<kind>
     // fields (numeric SensorType/SensorValueKind values). They are parsed and
     // persisted independently of the backend enabled state so a user can map
@@ -613,88 +599,79 @@ esp_err_t WebServer::handleBackends(httpd_req_t* request) {
     // readings the device is currently emitting, so the submitted set is MERGED
     // into the existing table: a submitted value updates or clears that reading,
     // while a reading with no rendered input keeps its stored mapping.
-    if (server->opensensemap_mapping_repository_ != nullptr) {
-        OpenSenseMapMappingTable osem_table{};
-        // Start from the stored table; a load failure leaves it empty, which is
-        // acceptable since the merge only rewrites submitted readings.
-        static_cast<void>(server->opensensemap_mapping_repository_->load(osem_table));
-
-        const auto removeMapping = [&osem_table](SensorType type, SensorValueKind kind) {
-            for (std::size_t index = 0; index < osem_table.entry_count;) {
-                if (osem_table.entries[index].sensor_type == type &&
-                    osem_table.entries[index].value_kind == kind) {
-                    for (std::size_t next = index + 1U; next < osem_table.entry_count; ++next) {
-                        osem_table.entries[next - 1U] = osem_table.entries[next];
-                    }
-                    osem_table.entry_count--;
-                    osem_table.entries[osem_table.entry_count] = OpenSenseMapMapping{};
-                } else {
-                    ++index;
-                }
-            }
-        };
-
-        bool osem_touched = false;
-        for (const auto& field : fields) {
-            static constexpr char kMappingPrefix[] = "osemmap-";
-            if (field.first.rfind(kMappingPrefix, 0) != 0U) {
-                continue;
-            }
-            const std::string key = field.first.substr(sizeof(kMappingPrefix) - 1U);
-            const std::size_t dash = key.find('-');
-            if (dash == std::string::npos) {
-                continue;
-            }
-            unsigned long type_value = 0UL;
-            unsigned long kind_value = 0UL;
-            if (!parseUnsignedLong(key.substr(0, dash), type_value) ||
-                !parseUnsignedLong(key.substr(dash + 1U), kind_value) ||
-                type_value > 0xFFUL || kind_value > 0xFFUL) {
-                continue;
-            }
-            osem_touched = true;
-            const SensorType sensor_type = static_cast<SensorType>(type_value);
-            const SensorValueKind value_kind = static_cast<SensorValueKind>(kind_value);
-            const std::string value = trimAsciiWhitespace(field.second);
-            removeMapping(sensor_type, value_kind);
-            if (value.empty()) {
-                continue;  // reading intentionally left unmapped
-            }
-            if (!isValidOpenSenseMapSensorId(value)) {
-                return respond(
-                    "OpenSenseMap sensor IDs must be exactly 24 hexadecimal characters.", true);
-            }
-            if (osem_table.entry_count >= kMaxOpenSenseMapMappings) {
-                return respond("Too many openSenseMap sensor mappings.", true);
-            }
-            OpenSenseMapMapping& mapping = osem_table.entries[osem_table.entry_count++];
-            mapping.sensor_type = sensor_type;
-            mapping.value_kind = value_kind;
-            copyString(mapping.sensor_id, sizeof(mapping.sensor_id), value);
-        }
-
-        if (osem_touched) {
-            const esp_err_t osem_err =
-                server->opensensemap_mapping_repository_->save(osem_table);
-            if (osem_err != ESP_OK) {
-                return respond(
-                    std::string("Failed to save OpenSenseMap sensor mapping: ") +
-                        esp_err_to_name(osem_err),
-                    true);
-            }
-        }
+    OpenSenseMapMappingTable osem_table{};
+    const esp_err_t mapping_err = server->opensensemap_mapping_repository_->load(osem_table);
+    if (mapping_err != ESP_OK) {
+        return respond(
+            std::string("Failed to load OpenSenseMap sensor mappings: ") + esp_err_to_name(mapping_err),
+            true);
     }
 
-    const esp_err_t save_err = server->backend_config_repository_->save(updated);
-    if (save_err != ESP_OK) {
-        air360_secret_preview = loadAir360UploadSecretPreview(server->air360_api_credentials_);
+    const auto removeMapping = [&osem_table](SensorType type, SensorValueKind kind) {
+        for (std::size_t index = 0; index < osem_table.entry_count;) {
+            if (osem_table.entries[index].sensor_type == type &&
+                osem_table.entries[index].value_kind == kind) {
+                for (std::size_t next = index + 1U; next < osem_table.entry_count; ++next) {
+                    osem_table.entries[next - 1U] = osem_table.entries[next];
+                }
+                osem_table.entry_count--;
+                osem_table.entries[osem_table.entry_count] = OpenSenseMapMapping{};
+            } else {
+                ++index;
+            }
+        }
+    };
+
+    for (const auto& field : fields) {
+        static constexpr char kMappingPrefix[] = "osemmap-";
+        if (field.first.rfind(kMappingPrefix, 0) != 0U) {
+            continue;
+        }
+        const std::string key = field.first.substr(sizeof(kMappingPrefix) - 1U);
+        const std::size_t dash = key.find('-');
+        unsigned long type_value = 0UL;
+        unsigned long kind_value = 0UL;
+        if (dash == std::string::npos ||
+            !parseUnsignedLong(key.substr(0, dash), type_value) ||
+            !parseUnsignedLong(key.substr(dash + 1U), kind_value) ||
+            type_value > 0xFFUL || kind_value > 0xFFUL) {
+            return respond("Invalid OpenSenseMap reading mapping.", true);
+        }
+        const SensorType sensor_type = static_cast<SensorType>(type_value);
+        const SensorValueKind value_kind = static_cast<SensorValueKind>(kind_value);
+        const std::string value = trimAsciiWhitespace(field.second);
+        removeMapping(sensor_type, value_kind);
+        if (value.empty()) {
+            continue;  // reading intentionally left unmapped
+        }
+        if (!isValidOpenSenseMapSensorId(value)) {
+            return respond(
+                "OpenSenseMap sensor IDs must be exactly 24 hexadecimal characters.", true);
+        }
+        if (osem_table.entry_count >= kMaxOpenSenseMapMappings) {
+            return respond("Too many openSenseMap sensor mappings.", true);
+        }
+        OpenSenseMapMapping& mapping = osem_table.entries[osem_table.entry_count++];
+        mapping.sensor_type = sensor_type;
+        mapping.value_kind = value_kind;
+        copyString(mapping.sensor_id, sizeof(mapping.sensor_id), value);
+    }
+
+    bool saved = false;
+    const esp_err_t apply_err = server->upload_manager_->applyConfig(updated, [&] {
+        const esp_err_t err = server->backend_config_repository_->saveSettings(
+            updated, submitted_air360_secret, osem_table, *server->air360_api_credentials_,
+            *server->opensensemap_mapping_repository_);
+        saved = err == ESP_OK;
+        return err;
+    });
+    if (!saved) {
         return respond(
-            std::string("Failed to save backend configuration: ") + esp_err_to_name(save_err),
+            std::string("Backend configuration was not saved: ") + esp_err_to_name(apply_err),
             true);
     }
 
     *server->backend_config_list_ = updated;
-    const esp_err_t apply_err = server->upload_manager_->applyConfig(updated);
     server->status_service_->setUploads(*server->upload_manager_);
     air360_secret_preview = loadAir360UploadSecretPreview(server->air360_api_credentials_);
 

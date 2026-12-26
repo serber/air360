@@ -21,6 +21,8 @@ inline EventGroupHandle_t xEventGroupCreateStatic(StaticEventGroup_t* buffer) {
     return buffer;
 }
 
+inline void vEventGroupDelete(EventGroupHandle_t) {}
+
 inline EventBits_t xEventGroupSetBits(EventGroupHandle_t group, EventBits_t bits) {
     // Notify while holding the mutex: a waiter that wakes may destroy the
     // group's owner immediately (e.g. stop() returning and the manager going

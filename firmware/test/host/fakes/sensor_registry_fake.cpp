@@ -28,6 +28,8 @@ class FakeSensorDriver final : public SensorDriver {
             behaviour_ = &fake_sensors::behaviour(record.id);
             ++behaviour_->drivers_created;
         }
+        behaviour_->last_pending_action = record.pending_maintenance_action;
+        action_ = record.pending_maintenance_action;
         ++behaviour_->init_calls;
         const esp_err_t result = behaviour_->init_result.load();
         initialized_ = result == ESP_OK;
@@ -36,6 +38,9 @@ class FakeSensorDriver final : public SensorDriver {
 
     esp_err_t poll() override {
         ++behaviour_->poll_calls;
+        while (behaviour_->pause_poll.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         const int delay_ms = behaviour_->poll_delay_ms.load();
         if (delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
@@ -51,17 +56,29 @@ class FakeSensorDriver final : public SensorDriver {
             measurement_.addValue(SensorValueKind::kTemperatureC,
                                   static_cast<float>(sample_counter_));
         }
+        maintenance_completed_ = action_ != 0U;
         notePollSuccess();
         return ESP_OK;
     }
 
     SensorMeasurement latestMeasurement() const override { return measurement_; }
 
+    MaintenanceActionState maintenanceActionState() const override {
+        return maintenance_completed_ ? MaintenanceActionState::kCompleted : MaintenanceActionState::kIdle;
+    }
+
+    void acknowledgeMaintenanceAction() override {
+        maintenance_completed_ = false;
+        action_ = 0U;
+    }
+
   private:
     SensorType type_;
     fake_sensors::Behaviour* behaviour_ = nullptr;
     SensorMeasurement measurement_{};
     std::uint64_t sample_counter_ = 0U;
+    std::uint8_t action_ = 0U;
+    bool maintenance_completed_ = false;
 };
 
 std::unique_ptr<SensorDriver> createFakeSht4x() {

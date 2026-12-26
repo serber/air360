@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "air360/connectivity_checker.hpp"
 #include "air360/ota_service.hpp"
 #include "air360/sensors/sensor_config_repository.hpp"
 #include "air360/string_utils.hpp"
@@ -1204,9 +1205,6 @@ ConfigPageViewModel buildConfigPageViewModel(
     model.cellular_connectivity_check_host_value = boundedCString(
         cellular_config.connectivity_check_host,
         sizeof(cellular_config.connectivity_check_host));
-    if (model.cellular_connectivity_check_host_value.empty()) {
-        model.cellular_connectivity_check_host_value = "8.8.8.8";
-    }
     model.cellular_wifi_debug_window_s_value =
         std::to_string(cellular_config.wifi_debug_window_s);
     model.cellular_modem_type_options_html =
@@ -2492,8 +2490,9 @@ bool validateConfigForm(
             return false;
         }
     }
-    if (cellular_connectivity_check_host.size() > 63U) {
-        error = "Connectivity check host is too long (max 63 characters).";
+    if (!cellular_connectivity_check_host.empty() &&
+        !isValidConnectivityCheckAddress(cellular_connectivity_check_host)) {
+        error = "Connectivity check host must be an IPv4 address or blank to disable probes.";
         return false;
     }
     if (cellular_wifi_debug_window_s > 3600UL) {

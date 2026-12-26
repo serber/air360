@@ -162,8 +162,9 @@ void SensorManager::setMaintenanceActionClearedHandler(MaintenanceActionClearedF
 
 esp_err_t SensorManager::applyConfig(
     const SensorConfigList& config,
-    std::uint32_t config_generation) {
-    const esp_err_t stop_err = stop();
+    std::uint32_t config_generation,
+    const PersistConfigFn& persist) {
+    const esp_err_t stop_err = stopTask();
     if (stop_err != ESP_OK) {
         ESP_LOGE(
             kTag,
@@ -172,6 +173,21 @@ esp_err_t SensorManager::applyConfig(
         return stop_err;
     }
 
+    // Let the old task finish and publish any maintenance completion before merging.
+    if (persist) {
+        const esp_err_t persist_err = persist(config_generation);
+        if (persist_err != ESP_OK) {
+            lock();
+            const esp_err_t restart_err = startLocked();
+            unlock();
+            if (restart_err != ESP_OK) {
+                ESP_LOGE(kTag, "Failed to resume previous sensor config: %s", esp_err_to_name(restart_err));
+            }
+            return persist_err;
+        }
+    }
+
+    uart_port_manager_.shutdown();
     const esp_err_t i2c_err = i2c_bus_manager_.init();
     if (i2c_err != ESP_OK) {
         ESP_LOGE(kTag, "I2C bus manager init failed: %s", esp_err_to_name(i2c_err));
@@ -339,6 +355,14 @@ void SensorManager::releaseAfterNetworkPhase() {
 }
 
 esp_err_t SensorManager::stop() {
+    const esp_err_t err = stopTask();
+    if (err == ESP_OK) {
+        uart_port_manager_.shutdown();
+    }
+    return err;
+}
+
+esp_err_t SensorManager::stopTask() {
     lock();
     const TaskHandle_t task = task_;
     if (task != nullptr) {
@@ -354,7 +378,12 @@ esp_err_t SensorManager::stop() {
             pdTRUE,
             pdFALSE,
             pdMS_TO_TICKS(kStopTimeoutMs));
-        if ((bits & kTaskStoppedBit) == 0U) {
+        // Acknowledge the stop only after the worker releases the manager mutex.
+        lock();
+        const bool still_running = task_ != nullptr;
+        stop_requested_.store(false, std::memory_order_release);
+        unlock();
+        if ((bits & kTaskStoppedBit) == 0U && still_running) {
             ESP_LOGE(
                 kTag,
                 "Timed out waiting for sensor manager task to stop (%" PRIu32 " ms)",
@@ -363,8 +392,6 @@ esp_err_t SensorManager::stop() {
         }
     }
 
-    stop_requested_.store(false, std::memory_order_release);
-    uart_port_manager_.shutdown();
     return ESP_OK;
 }
 
@@ -480,13 +507,17 @@ void SensorManager::taskMain() {
     const SensorDriverContext driver_context{&i2c_bus_manager_, &uart_port_manager_};
 
     for (;;) {
-        if (stopRequested()) {
-            break;
-        }
-
         const std::uint64_t now_ms = uptimeMilliseconds();
 
         lock();
+        if (stopRequested()) {
+            esp_task_wdt_delete(nullptr);
+            task_ = nullptr;
+            xEventGroupSetBits(lifecycle_events_, kTaskStoppedBit);
+            unlock();
+            vTaskDelete(nullptr);
+            return;
+        }
         const std::size_t sensor_count = sensors_.size();
         unlock();
 
@@ -690,13 +721,6 @@ void SensorManager::taskMain() {
         static_cast<void>(ulTaskNotifyTake(pdTRUE, kManagerLoopDelay));
         esp_task_wdt_reset();
     }
-
-    lock();
-    task_ = nullptr;
-    unlock();
-    esp_task_wdt_delete(nullptr);
-    xEventGroupSetBits(lifecycle_events_, kTaskStoppedBit);
-    vTaskDelete(nullptr);
 }
 
 }  // namespace air360

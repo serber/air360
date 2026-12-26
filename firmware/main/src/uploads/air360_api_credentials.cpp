@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "air360/crypto_utils.hpp"
+#include "air360/uploads/backend_config_repository.hpp"
 #include "esp_random.h"
 #include "nvs.h"
 
@@ -99,35 +100,12 @@ esp_err_t Air360ApiCredentialRepository::loadUploadSecret(
     return ESP_OK;
 }
 
-esp_err_t Air360ApiCredentialRepository::saveUploadSecret(const std::string& secret) const {
-    if (!isValidAir360UploadSecret(secret)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (mutex_ == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
+void Air360ApiCredentialRepository::publishCommitted(const std::string& secret) const {
     xSemaphoreTake(mutex_, portMAX_DELAY);
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        xSemaphoreGive(mutex_);
-        return err;
-    }
-
-    err = nvs_set_str(handle, kSecretKey, secret.c_str());
-    if (err == ESP_OK) {
-        err = nvs_commit(handle);
-    }
-    nvs_close(handle);
-    if (err == ESP_OK) {
-        cached_upload_secret_ = secret;
-        cached_upload_secret_found_ = true;
-        cache_loaded_ = true;
-    }
+    cached_upload_secret_ = secret;
+    cached_upload_secret_found_ = !secret.empty();
+    cache_loaded_ = true;
     xSemaphoreGive(mutex_);
-    return err;
 }
 
 bool Air360ApiCredentialRepository::hasUploadSecret() const {
@@ -164,6 +142,12 @@ esp_err_t Air360ApiCredentialRepository::loadUploadSecretFromNvs(
     bool& found) const {
     out_secret.clear();
     found = false;
+
+    const esp_err_t settings_err = BackendConfigRepository::loadSettingsParts(&out_secret, nullptr);
+    if (settings_err != ESP_ERR_NVS_NOT_FOUND) {
+        found = settings_err == ESP_OK && !out_secret.empty();
+        return settings_err;
+    }
 
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);

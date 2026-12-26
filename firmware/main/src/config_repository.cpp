@@ -59,8 +59,11 @@ bool isValidIpv4Address(std::string_view value) {
 
     std::size_t cursor = 0U;
     for (std::uint8_t octet_index = 0U; octet_index < 4U; ++octet_index) {
-        const std::size_t delimiter =
-            octet_index == 3U ? std::string_view::npos : value.find('.', cursor);
+        const std::size_t delimiter = value.find('.', cursor);
+        const bool last_octet = octet_index == 3U;
+        if ((delimiter == std::string_view::npos) != last_octet) {
+            return false;
+        }
         const std::size_t end = delimiter == std::string_view::npos ? value.size() : delimiter;
         std::uint8_t octet = 0U;
         if (!parseIpv4Octet(value.substr(cursor, end - cursor), octet)) {

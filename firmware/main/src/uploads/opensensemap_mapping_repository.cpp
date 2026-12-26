@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "air360/uploads/backend_config_repository.hpp"
 #include "nvs.h"
 
 namespace air360 {
@@ -43,34 +44,11 @@ esp_err_t OpenSenseMapMappingRepository::load(OpenSenseMapMappingTable& out_tabl
     return ESP_OK;
 }
 
-esp_err_t OpenSenseMapMappingRepository::save(const OpenSenseMapMappingTable& table) const {
-    if (!isValidTable(table)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (mutex_ == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
+void OpenSenseMapMappingRepository::publishCommitted(const OpenSenseMapMappingTable& table) const {
     xSemaphoreTake(mutex_, portMAX_DELAY);
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        xSemaphoreGive(mutex_);
-        return err;
-    }
-
-    err = nvs_set_blob(handle, kMappingKey, &table, sizeof(table));
-    if (err == ESP_OK) {
-        err = nvs_commit(handle);
-    }
-    nvs_close(handle);
-    if (err == ESP_OK) {
-        cached_table_ = table;
-        cache_loaded_ = true;
-    }
+    cached_table_ = table;
+    cache_loaded_ = true;
     xSemaphoreGive(mutex_);
-    return err;
 }
 
 esp_err_t OpenSenseMapMappingRepository::ensureCacheLoaded() const {
@@ -97,6 +75,11 @@ esp_err_t OpenSenseMapMappingRepository::ensureCacheLoaded() const {
 esp_err_t OpenSenseMapMappingRepository::loadFromNvs(
     OpenSenseMapMappingTable& out_table) const {
     out_table = OpenSenseMapMappingTable{};
+
+    const esp_err_t settings_err = BackendConfigRepository::loadSettingsParts(nullptr, &out_table);
+    if (settings_err != ESP_ERR_NVS_NOT_FOUND) {
+        return settings_err;
+    }
 
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);

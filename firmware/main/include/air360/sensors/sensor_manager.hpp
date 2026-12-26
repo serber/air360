@@ -67,9 +67,11 @@ class SensorManager {
     void setMaintenanceActionClearedHandler(MaintenanceActionClearedFn handler);
     // `config_generation` identifies the configuration revision (see
     // SensorConfigStore) and is reported back with maintenance completions.
+    using PersistConfigFn = std::function<esp_err_t(std::uint32_t&)>;
     [[nodiscard]] esp_err_t applyConfig(
         const SensorConfigList& config,
-        std::uint32_t config_generation);
+        std::uint32_t config_generation,
+        const PersistConfigFn& persist = {});
     [[nodiscard]] esp_err_t stop();
 
     // Opens the kAfterNetwork startup phase: every parked (kDeferred) sensor
@@ -105,6 +107,7 @@ class SensorManager {
         std::uint64_t last_recorded_sample_time_ms = 0U;
     };
 
+    [[nodiscard]] esp_err_t stopTask();
     void lock() const;
     void unlock() const;
     std::vector<ManagedSensor> buildManagedSensors(const SensorConfigList& config);

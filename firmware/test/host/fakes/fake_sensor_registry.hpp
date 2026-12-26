@@ -29,6 +29,8 @@ struct Behaviour {
     std::atomic<bool> fresh_samples{true};
     // Optional delay inside poll() to model a slow bus transaction.
     std::atomic<int> poll_delay_ms{0};
+    std::atomic<bool> pause_poll{false};
+    std::atomic<std::uint8_t> last_pending_action{0U};
 };
 
 inline std::mutex table_mutex;

@@ -29,6 +29,7 @@ namespace freertos_test {
 inline std::mutex registry_mutex;
 inline std::vector<std::unique_ptr<HostTask>> registry;
 inline std::atomic<int> running_tasks{0};
+inline std::atomic<unsigned> notifications_sent{0U};
 inline thread_local HostTask* current_task = nullptr;
 inline std::atomic<bool> fail_task_create{false};
 
@@ -86,6 +87,7 @@ inline void xTaskNotifyGive(TaskHandle_t task) {
     {
         std::lock_guard<std::mutex> guard(task->mutex);
         ++task->notifications;
+        ++freertos_test::notifications_sent;
     }
     task->cv.notify_all();
 }

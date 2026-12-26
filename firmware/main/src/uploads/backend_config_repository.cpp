@@ -1,5 +1,8 @@
 #include "air360/uploads/backend_config_repository.hpp"
 
+#include <cstring>
+#include <memory>
+#include <new>
 #include <string>
 
 #include "air360/string_utils.hpp"
@@ -14,6 +17,89 @@ namespace {
 constexpr char kTag[] = "air360.backend_cfg";
 constexpr char kNamespace[] = "air360";
 constexpr char kConfigKey[] = "backend_cfg";
+
+constexpr char kSettingsKey[] = "upload_cfg";
+constexpr std::uint32_t kSettingsMagic = 0x55504346U;  // 'UPCF'
+constexpr std::uint16_t kSettingsVersion = 1U;
+
+struct UploadSettings {
+    std::uint32_t magic = kSettingsMagic;
+    std::uint16_t version = kSettingsVersion;
+    std::uint16_t reserved = 0U;
+    BackendConfigList config{};
+    OpenSenseMapMappingTable mappings{};
+    char secret[kAir360UploadSecretLength + 1U]{};
+};
+
+bool validMappings(const OpenSenseMapMappingTable& table) {
+    if (table.magic != kOpenSenseMapMappingMagic ||
+        table.schema_version != kOpenSenseMapMappingSchemaVersion ||
+        table.entry_count > table.entries.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < table.entry_count; ++i) {
+        const auto& id = table.entries[i].sensor_id;
+        if (id[sizeof(id) - 1U] != '\0' ||
+            !isValidOpenSenseMapSensorId(id)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+esp_err_t loadSettings(std::unique_ptr<UploadSettings>& out) {
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    std::size_t size = 0U;
+    err = nvs_get_blob(handle, kSettingsKey, nullptr, &size);
+    if (err == ESP_OK && size != sizeof(UploadSettings)) {
+        err = ESP_ERR_INVALID_SIZE;
+    }
+    if (err == ESP_OK) {
+        out.reset(new (std::nothrow) UploadSettings);
+        err = out ? nvs_get_blob(handle, kSettingsKey, out.get(), &size) : ESP_ERR_NO_MEM;
+    }
+    nvs_close(handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (size != sizeof(UploadSettings) || out->magic != kSettingsMagic ||
+        out->version != kSettingsVersion || out->secret[kAir360UploadSecretLength] != '\0' ||
+        (out->secret[0] != '\0' && !isValidAir360UploadSecret(out->secret)) ||
+        !validMappings(out->mappings)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
+}
+
+esp_err_t persistSettings(const UploadSettings& settings) {
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_blob(handle, kSettingsKey, &settings, sizeof(settings));
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    if (err != ESP_OK) {
+        // ESP-IDF NVS may already expose the complete replacement after a write
+        // or commit error. Keep RAM in sync if reading back confirms that value.
+        std::unique_ptr<UploadSettings> stored(new (std::nothrow) UploadSettings);
+        std::size_t size = sizeof(settings);
+        if (stored && nvs_get_blob(handle, kSettingsKey, stored.get(), &size) == ESP_OK &&
+            size == sizeof(settings) && std::memcmp(stored.get(), &settings, size) == 0) {
+            ESP_LOGW(kTag, "Upload settings write reported %s but the complete record is stored",
+                     esp_err_to_name(err));
+            err = ESP_OK;
+        }
+    }
+    nvs_close(handle);
+    return err;
+}
 
 [[nodiscard]] esp_err_t saveInternal(nvs_handle_t handle, const BackendConfigList& config) {
     esp_err_t err = nvs_set_blob(handle, kConfigKey, &config, sizeof(config));
@@ -145,6 +231,28 @@ esp_err_t BackendConfigRepository::loadOrCreate(
     loaded_from_storage = false;
     wrote_defaults = false;
 
+    std::unique_ptr<UploadSettings> settings;
+    const esp_err_t settings_err = loadSettings(settings);
+    if (settings_err == ESP_OK) {
+        const bool sanitized = sanitizeAir360Location(settings->config);
+        if (!isValid(settings->config)) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        const bool normalized = normalizeBackendConfigList(settings->config);
+        if (sanitized || normalized) {
+            const esp_err_t err = persistSettings(*settings);
+            if (err != ESP_OK) {
+                return err;
+            }
+        }
+        out_config = settings->config;
+        loaded_from_storage = true;
+        return ESP_OK;
+    }
+    if (settings_err != ESP_ERR_NVS_NOT_FOUND) {
+        return settings_err;
+    }
+
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
     if (err != ESP_OK) {
@@ -210,6 +318,16 @@ esp_err_t BackendConfigRepository::save(const BackendConfigList& config) {
         return ESP_ERR_INVALID_ARG;
     }
 
+    std::unique_ptr<UploadSettings> settings;
+    const esp_err_t settings_err = loadSettings(settings);
+    if (settings_err == ESP_OK) {
+        settings->config = normalized;
+        return persistSettings(*settings);
+    }
+    if (settings_err != ESP_ERR_NVS_NOT_FOUND) {
+        return settings_err;
+    }
+
     nvs_handle_t handle = 0;
     esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
     if (err != ESP_OK) {
@@ -218,6 +336,57 @@ esp_err_t BackendConfigRepository::save(const BackendConfigList& config) {
 
     err = saveInternal(handle, normalized);
     nvs_close(handle);
+    return err;
+}
+
+esp_err_t BackendConfigRepository::loadSettingsParts(
+    std::string* secret, OpenSenseMapMappingTable* mappings) {
+    std::unique_ptr<UploadSettings> settings;
+    const esp_err_t err = loadSettings(settings);
+    if (err == ESP_OK) {
+        if (secret != nullptr) {
+            *secret = settings->secret;
+        }
+        if (mappings != nullptr) {
+            *mappings = settings->mappings;
+        }
+    }
+    return err;
+}
+
+esp_err_t BackendConfigRepository::saveSettings(
+    const BackendConfigList& config,
+    const std::string& replacement_secret,
+    const OpenSenseMapMappingTable& table,
+    const Air360ApiCredentialRepository& credentials,
+    const OpenSenseMapMappingRepository& mappings) {
+    std::unique_ptr<UploadSettings> settings(new (std::nothrow) UploadSettings);
+    if (!settings) {
+        return ESP_ERR_NO_MEM;
+    }
+    settings->config = config;
+    normalizeBackendConfigList(settings->config);
+    if (!isValid(settings->config) || !validMappings(table) ||
+        (!replacement_secret.empty() && !isValidAir360UploadSecret(replacement_secret))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    std::string secret = replacement_secret;
+    if (secret.empty()) {
+        bool found = false;
+        const esp_err_t err = credentials.loadUploadSecret(secret, found);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    copyString(settings->secret, sizeof(settings->secret), secret);
+    settings->mappings = table;
+
+    const esp_err_t err = persistSettings(*settings);
+    if (err == ESP_OK) {
+        credentials.publishCommitted(secret);
+        mappings.publishCommitted(table);
+    }
     return err;
 }
 

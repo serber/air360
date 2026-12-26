@@ -116,14 +116,14 @@ loop:
 
 After PPP is up, `runConnectivityCheck(host, timeout_ms=5000, retries=3)` runs:
 
-1. If `connectivity_check_host` is empty — result is `kSkipped`; `connectivity_check_skipped = true`
-2. Parse `host` as an IPv4 address (hostname resolution is not supported)
+1. If `connectivity_check_host` is empty or contains an invalid address from an older config, report `kSkipped` and set `connectivity_check_skipped = true`.
+2. Parse the dotted-decimal IPv4 address. The Device form accepts this format or a blank value.
 3. Send ICMP pings via `esp_ping`: 3 attempts, 5 s timeout each
 4. If at least one reply received — `connectivity_ok = true`; otherwise `connectivity_ok = false`
 
-The check result is visible in the Overview page Connection panel and in the Diagnostics raw JSON.
+Each probe owns its completion event and retains its callback context until the SDK sends the terminal callback. A callback arriving after a caller timeout can only signal its original probe. The result appears in the Overview Connection panel and Diagnostics JSON.
 
-While PPP remains up, the cellular task also runs a liveness probe when no `IP_EVENT_PPP_LOST_IP` event has arrived for 25 s. The probe uses the same configured `connectivity_check_host`, but only sends one ICMP echo with a 1 s timeout. One failed probe is treated as inconclusive; two consecutive failed probes mark the PPP link dead, force the modem back to command mode, mark the PPP netif disconnected, publish the same disconnected state as a normal lost-IP event, and enter the reconnect loop. If `connectivity_check_host` is empty, runtime probes are skipped and the task can only react to real PPP lost-IP events.
+While PPP remains up, the cellular task also runs a liveness probe when no `IP_EVENT_PPP_LOST_IP` event has arrived for 25 s. The probe uses the same configured `connectivity_check_host`, and sends two ICMP echoes with a 5 s timeout per echo. One failed probe is treated as inconclusive; two consecutive failed probes mark the PPP link dead, force the modem back to command mode, mark the PPP netif disconnected, publish the same disconnected state as a normal lost-IP event, and enter the reconnect loop. If `connectivity_check_host` is empty, runtime probes are skipped and the task can only react to real PPP lost-IP events.
 
 Recovery timeline for a silent PPP failure:
 
@@ -132,7 +132,7 @@ Recovery timeline for a silent PPP failure:
 | Native `IP_EVENT_PPP_LOST_IP` | immediate disconnect handling |
 | First missing-event probe | after 25 s |
 | Second consecutive failed probe | after another 25 s |
-| Forced reconnect deadline | about 56 s worst case, including two 3 s probe budgets |
+| Forced reconnect deadline | about 76 s including two 13 s probe budgets |
 | TWDT feed while connected | every bounded wait/probe slice, at most 2 s apart |
 
 The firmware watchdog target timeout is 30 s when `initWatchdog()` owns TWDT initialization. If ESP-IDF pre-initializes TWDT from `sdkconfig`, the effective timeout comes from that config; the cellular task still feeds in shorter slices.
@@ -230,8 +230,8 @@ On PPP disconnect: the teardown code looks up `"WIFI_STA_DEF"` via `esp_netif_ge
 | Registration timeout | 60 000 ms |
 | PPP IP assignment timeout | 30 000 ms |
 | PPP monitor wait | 25 000 ms |
-| PPP liveness probe timeout | 1 000 ms |
-| PPP liveness probe retries | 1 |
+| PPP liveness probe timeout | 5 000 ms |
+| PPP liveness probe retries | 2 |
 | PPP liveness probe failures before forced disconnect | 2 |
 | Connectivity check timeout | 5 000 ms |
 | Connectivity check retries | 3 |

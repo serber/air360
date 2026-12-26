@@ -196,7 +196,7 @@ A parked sensor reports runtime state `kDeferred`, which the health check treats
 
 ### Step 6 — Load or create backend config
 
-`BackendConfigRepository::loadOrCreate()` reads the `backend_cfg` blob. If not found or invalid, defaults are written and used.
+`BackendConfigRepository::loadOrCreate()` reads `upload_cfg` first. Devices without a combined record still read `backend_cfg` and write defaults if that legacy blob is missing or incompatible.
 
 Config load failure is **non-fatal** — in-memory defaults are used.
 

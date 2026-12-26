@@ -26,10 +26,11 @@ class Air360ApiCredentialRepository {
     Air360ApiCredentialRepository();
 
     [[nodiscard]] esp_err_t loadUploadSecret(std::string& out_secret, bool& found) const;
-    [[nodiscard]] esp_err_t saveUploadSecret(const std::string& secret) const;
     [[nodiscard]] bool hasUploadSecret() const;
 
   private:
+    friend class BackendConfigRepository;
+    void publishCommitted(const std::string& secret) const;
     [[nodiscard]] esp_err_t ensureCacheLoaded() const;
     [[nodiscard]] esp_err_t loadUploadSecretFromNvs(
         std::string& out_secret,

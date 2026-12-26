@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <atomic>
 #include <memory>
 #include <string>
@@ -79,7 +80,9 @@ class UploadManager {
         const NetworkManager& network_manager,
         const Air360ApiCredentialRepository& air360_credentials,
         const OpenSenseMapMappingRepository& opensensemap_mappings);
-    [[nodiscard]] esp_err_t applyConfig(const BackendConfigList& config);
+    using PersistConfigFn = std::function<esp_err_t()>;
+    [[nodiscard]] esp_err_t applyConfig(
+        const BackendConfigList& config, const PersistConfigFn& persist = {});
     [[nodiscard]] esp_err_t stop();
 
     std::vector<BackendStatusSnapshot> backends() const;
@@ -101,7 +104,10 @@ class UploadManager {
         std::uint64_t next_action_time_ms = 0U;
         std::uint64_t acknowledged_sample_id = 0U;
         std::uint64_t inflight_last_sample_id = 0U;
+        std::uint64_t inflight_batch_id = 0U;
+        std::int64_t inflight_batch_unix_ms = 0;
         std::uint64_t first_failure_uptime_ms = 0U;
+        std::uint32_t backend_failure_count = 0U;
         std::vector<std::uint64_t> inflight_sample_ids;
         std::vector<MeasurementSample> inflight_samples;
     };
@@ -111,6 +117,8 @@ class UploadManager {
     std::vector<ManagedBackend> buildManagedBackends(const BackendConfigList& config) const;
     MeasurementBatch buildMeasurementBatch(
         std::uint64_t now_ms,
+        std::uint64_t batch_id,
+        std::int64_t batch_unix_ms,
         const std::vector<MeasurementSample>& samples) const;
     bool hasNetworkForUpload(std::string& last_error) const;
     PerBackendCursor pruneCursorsLocked() const;
@@ -138,6 +146,7 @@ class UploadManager {
     std::atomic_bool stop_requested_{false};
     std::vector<ManagedBackend> backends_;
     UploadTransport transport_{};
+    std::uint64_t last_batch_id_ = 0U;
     std::uint64_t last_overall_attempt_uptime_ms_ = 0U;
     std::int64_t last_overall_attempt_unix_ms_ = 0;
     std::uint64_t next_cycle_time_ms_ = 0U;
