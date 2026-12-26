@@ -32,10 +32,6 @@ class Air360ApiCredentialRepository {
     friend class BackendConfigRepository;
     void publishCommitted(const std::string& secret) const;
     [[nodiscard]] esp_err_t ensureCacheLoaded() const;
-    [[nodiscard]] esp_err_t loadUploadSecretFromNvs(
-        std::string& out_secret,
-        bool& found) const;
-
     mutable StaticSemaphore_t mutex_buffer_{};
     mutable SemaphoreHandle_t mutex_ = nullptr;
     mutable bool cache_loaded_ = false;

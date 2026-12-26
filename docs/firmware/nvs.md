@@ -28,7 +28,7 @@ This is the **binary-layout** view of persisted config. For field-level semantic
 
 ## Namespace and keys
 
-The table lists configuration and boot accounting in the `air360` namespace. Before migration, the `air360_cred` namespace holds the legacy `air360_us` upload secret.
+The table lists configuration and boot accounting in the `air360` namespace.
 
 | Key | NVS type | Stored structure | Written by |
 |-----|----------|-----------------|------------|
@@ -37,8 +37,6 @@ The table lists configuration and boot accounting in the `air360` namespace. Bef
 | `cellular_cfg` | blob | `CellularConfig` | `CellularConfigRepository` before migration |
 | `sensor_cfg` | blob | `SensorConfigList` | `SensorConfigRepository` |
 | `upload_cfg` | blob | Backend list, Air360 upload secret, and openSenseMap mappings | Backends form via `BackendConfigRepository` |
-| `backend_cfg` | blob | `BackendConfigList` | `BackendConfigRepository` before migration |
-| `osem_map` | blob | `OpenSenseMapMappingTable` | Legacy mapping key |
 | `web_auth` | blob | 16-byte random salt, 32-byte PBKDF2-HMAC-SHA256 hash, then a little-endian 32-bit iteration count (10,000) | Web password form and BOOT recovery |
 | `boot_count` | u32 | `uint32_t` | `ConfigRepository` |
 
@@ -272,7 +270,7 @@ struct SensorRecord {
 
 ## `upload_cfg` — upload settings
 
-The Backends form replaces a single versioned NVS blob containing the backend list, Air360 upload secret, and openSenseMap mappings. The first successful save migrates currently configured values from `backend_cfg`, `air360_cred/air360_us`, and `osem_map`. Those keys remain available to older firmware after rollback and reflect the settings from before migration.
+The Backends form replaces a single versioned NVS blob containing the backend list, Air360 upload secret, and openSenseMap mappings. Devices with no `upload_cfg` start with upload backends disabled, an empty Air360 upload secret, and an empty mapping table. After upgrading from a firmware version that used separate upload keys, configure the backends again.
 
 The uploader stops before the write and resumes after the new configuration and both caches are published. If a write reports an error, the repository reads back the complete blob to check whether the replacement is visible. If the previous record remains in place, the uploader resumes with the previous settings.
 
@@ -340,17 +338,11 @@ HTTP backends store host, path, port, and `use_https` separately. `Custom Upload
 
 ### Loading an existing backend configuration
 
-The current list schema version is 1. The loader validates the list header and records. An incompatible legacy `backend_cfg` is replaced with defaults. An invalid existing `upload_cfg` reports a load error instead of reusing stale legacy keys.
+The current list schema version is 1. The loader validates the list header and records. An invalid existing `upload_cfg` reports a load error and boot uses in-memory defaults for the backend list.
 
 ---
 
 ### Air360 API credentials
-
-The repository reads the legacy key in `air360_cred` before the first combined save.
-
-| Key | Type | Purpose |
-|-----|------|---------|
-| `air360_us` | NVS string | Firmware-generated or user-entered Air360 API upload secret |
 
 The secret format is `air360_us_v1_` followed by 43 base64url characters. It is
 used only for Air360 API registration and ingest. It is not rendered in status
@@ -372,7 +364,7 @@ ingest requests.
 
 The openSenseMap adapter posts measurements with the canonical API, keyed by
 openSenseMap sensor ID. The device-side mapping from each Air360 reading to a box
-sensor ID is stored once alongside the backend list. The legacy key is `air360/osem_map`.
+sensor ID is stored once alongside the backend list in `upload_cfg`.
 
 ```c
 struct OpenSenseMapMapping {
@@ -389,7 +381,7 @@ struct OpenSenseMapMappingTable {
 };
 ```
 
-`OpenSenseMapMappingRepository` caches the table behind a mutex. The upload task reads it through `BackendDeliveryContext::opensensemap_mappings`. A missing or incompatible legacy mapping blob loads as an empty table.
+`OpenSenseMapMappingRepository` caches the table behind a mutex. The upload task reads it through `BackendDeliveryContext::opensensemap_mappings`. If `upload_cfg` is missing, the repository returns an empty table.
 
 ---
 

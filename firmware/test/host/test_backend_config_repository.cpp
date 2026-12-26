@@ -6,7 +6,6 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
-#include <vector>
 
 namespace {
 
@@ -36,13 +35,6 @@ BackendConfigList loadFresh(bool& loaded, bool& defaults) {
     return config;
 }
 
-// Writes raw bytes as the stored blob, bypassing save() validation, to model
-// blobs written by older firmware or corrupted in flash.
-void storeRaw(const BackendConfigList& config) {
-    const auto* bytes = reinterpret_cast<const std::uint8_t*>(&config);
-    nvs_test::blobs["backend_cfg"] = std::vector<std::uint8_t>(bytes, bytes + sizeof(config));
-}
-
 void testEmptyNvsWritesDefaults() {
     resetNvs();
     bool loaded = true;
@@ -52,7 +44,7 @@ void testEmptyNvsWritesDefaults() {
     require(config.backend_count > 0U, "defaults contain every backend type");
     require(air360::findBackendRecordByType(config, BackendType::kAir360Api) != nullptr,
             "Air360 API record exists by default");
-    require(nvs_test::blobs.count("backend_cfg") == 1U, "defaults are persisted");
+    require(nvs_test::blobs.count("upload_cfg") == 1U, "defaults are persisted");
 }
 
 void testSaveRoundTrip() {
@@ -82,7 +74,7 @@ void testSaveRejectsInvalidConfigWithoutWriting() {
     bool loaded = false;
     bool defaults = false;
     BackendConfigList config = loadFresh(loaded, defaults);
-    const auto stored = nvs_test::blobs.at("backend_cfg");
+    const auto stored = nvs_test::blobs.at("upload_cfg");
 
     BackendConfigList bad_interval = config;
     bad_interval.upload_interval_ms = air360::kMinUploadIntervalMs - 1U;
@@ -100,7 +92,7 @@ void testSaveRejectsInvalidConfigWithoutWriting() {
     require(BackendConfigRepository{}.save(out_of_range) == ESP_ERR_INVALID_ARG,
             "longitude above 180 rejected");
 
-    require(nvs_test::blobs.at("backend_cfg") == stored, "rejected saves leave NVS untouched");
+    require(nvs_test::blobs.at("upload_cfg") == stored, "rejected saves leave NVS untouched");
 }
 
 void testWriteFailurePropagatesAndKeepsOldConfig() {
@@ -117,77 +109,85 @@ void testWriteFailurePropagatesAndKeepsOldConfig() {
     nvs_test::fail_write = false;
     require(loadFresh(loaded, defaults).upload_interval_ms == 300000U,
             "failed write keeps the previous config");
-
-    nvs_test::fail_commit = true;
-    require(BackendConfigRepository{}.save(config) != ESP_OK, "commit failure propagates");
-    nvs_test::fail_commit = false;
 }
 
-void testStoredNonFiniteLocationIsSanitizedNotDiscarded() {
+void testCorruptUploadSettingsAreRejected() {
     resetNvs();
     bool loaded = false;
     bool defaults = false;
     BackendConfigList config = loadFresh(loaded, defaults);
-    config.upload_interval_ms = 420000U;
-    auto* air360 = air360::findBackendRecordByType(config, BackendType::kAir360Api);
-    air360->latitude = std::numeric_limits<float>::infinity();
-    air360->longitude = 37.62F;
-    storeRaw(config);
+    auto& stored = nvs_test::blobs.at("upload_cfg");
+    stored.front() ^= 0xFF;
+    const auto writes_before = nvs_test::writes;
+    require(BackendConfigRepository{}.loadOrCreate(config, loaded, defaults) == ESP_ERR_INVALID_STATE,
+            "invalid upload settings header reports an error");
+    require(!loaded && !defaults && nvs_test::writes == writes_before,
+            "corrupt data is left on flash");
 
-    const BackendConfigList reloaded = loadFresh(loaded, defaults);
-    require(loaded && !defaults, "blob with a bad location still loads");
-    require(reloaded.upload_interval_ms == 420000U, "other settings survive sanitizing");
-    const auto* sanitized = air360::findBackendRecordByType(reloaded, BackendType::kAir360Api);
-    require(sanitized->latitude == 0.0F && sanitized->longitude == 0.0F &&
-                sanitized->altitude_m == 0.0F,
-            "bad location reset to not-set");
-
-    BackendConfigList persisted{};
-    std::memcpy(&persisted, nvs_test::blobs.at("backend_cfg").data(), sizeof(persisted));
-    require(air360::hasValidAir360Location(
-                *air360::findBackendRecordByType(persisted, BackendType::kAir360Api)),
-            "sanitized location is written back");
+    stored.resize(7U);
+    require(BackendConfigRepository{}.loadOrCreate(config, loaded, defaults) == ESP_ERR_INVALID_SIZE,
+            "bad upload settings size reports an error");
 }
 
-void testCorruptBlobFallsBackToDefaults() {
+void testLegacyUploadKeysAreIgnored() {
     resetNvs();
-    bool loaded = false;
+    BackendConfigList old_config = air360::makeDefaultBackendConfigList();
+    old_config.upload_interval_ms = 300000U;
+    air360::OpenSenseMapMappingTable old_table{};
+    auto& entry = old_table.entries[old_table.entry_count++];
+    entry.sensor_type = air360::SensorType::kSht4x;
+    entry.value_kind = air360::SensorValueKind::kTemperatureC;
+    std::strcpy(entry.sensor_id, "0123456789abcdef01234567");
+    const auto old_secret = std::string(air360::kAir360UploadSecretPrefix) + std::string(43U, 'A');
+    require(nvs_set_blob(1U, "backend_cfg", &old_config, sizeof(old_config)) == ESP_OK, "seed old config");
+    require(nvs_set_blob(1U, "osem_map", &old_table, sizeof(old_table)) == ESP_OK, "seed old mappings");
+    require(nvs_set_str(1U, "air360_us", old_secret.c_str()) == ESP_OK, "seed old secret");
+
+    air360::Air360ApiCredentialRepository credentials;
+    air360::OpenSenseMapMappingRepository mappings;
+    std::string secret;
+    bool found = true;
+    air360::OpenSenseMapMappingTable table{};
+    require(credentials.loadUploadSecret(secret, found) == ESP_OK && !found && secret.empty(),
+            "old secret is ignored before defaults are written");
+    require(mappings.load(table) == ESP_OK && table.entry_count == 0U,
+            "old mappings are ignored before defaults are written");
+
+    bool loaded = true;
     bool defaults = false;
-    BackendConfigList config = loadFresh(loaded, defaults);
-    config.magic ^= 0xFFFFFFFFU;
-    storeRaw(config);
-    loadFresh(loaded, defaults);
-    require(!loaded && defaults, "bad magic is replaced with defaults");
+    require(loadFresh(loaded, defaults).upload_interval_ms == air360::kDefaultUploadIntervalMs &&
+                !loaded && defaults,
+            "first boot creates upload defaults even when old upload keys exist");
 
-    resetNvs();
-    nvs_test::blobs["backend_cfg"] = std::vector<std::uint8_t>(7U, 0xAAU);
-    loadFresh(loaded, defaults);
-    require(!loaded && defaults, "wrong blob size is replaced with defaults");
+    air360::Air360ApiCredentialRepository fresh_credentials;
+    air360::OpenSenseMapMappingRepository fresh_mappings;
+    require(fresh_credentials.loadUploadSecret(secret, found) == ESP_OK && !found && secret.empty(),
+            "default upload record has no secret");
+    require(fresh_mappings.load(table) == ESP_OK && table.entry_count == 0U,
+            "default upload record has no mappings");
 }
 
-void testCombinedSettingsMigrateAndKeepStorageAndCachesCoherent() {
+void testCombinedSettingsKeepStorageAndCachesCoherent() {
     resetNvs();
     bool loaded = false;
     bool defaults = false;
     BackendConfigList config = loadFresh(loaded, defaults);
     const auto old_secret = std::string(air360::kAir360UploadSecretPrefix) + std::string(43U, 'A');
     const auto new_secret = std::string(air360::kAir360UploadSecretPrefix) + std::string(43U, 'B');
-    air360::OpenSenseMapMappingTable old_table{};
-    auto& entry = old_table.entries[old_table.entry_count++];
+    air360::OpenSenseMapMappingTable table{};
+    auto& entry = table.entries[table.entry_count++];
     entry.sensor_type = air360::SensorType::kSht4x;
     entry.value_kind = air360::SensorValueKind::kTemperatureC;
     std::strcpy(entry.sensor_id, "0123456789abcdef01234567");
-    require(nvs_set_blob(1U, "osem_map", &old_table, sizeof(old_table)) == ESP_OK, "seed legacy mappings");
-    require(nvs_set_str(1U, "air360_us", old_secret.c_str()) == ESP_OK, "seed legacy secret");
 
     air360::Air360ApiCredentialRepository credentials;
     air360::OpenSenseMapMappingRepository mappings;
-    air360::OpenSenseMapMappingTable table{};
-    require(mappings.load(table) == ESP_OK && table.entry_count == 1U, "load legacy mappings");
     BackendConfigRepository repo;
     config.upload_interval_ms = 300000U;
+    require(repo.saveSettings(config, old_secret, table, credentials, mappings) == ESP_OK,
+            "save a complete upload record");
     require(repo.saveSettings(config, "", table, credentials, mappings) == ESP_OK,
-            "migrate while preserving the previous secret and mappings");
+            "leaving the secret unchanged preserves the saved value");
 
     const auto checkSettings = [&](std::uint32_t interval, const std::string& secret, unsigned count) {
         require(loadFresh(loaded, defaults).upload_interval_ms == interval, "reboot loads bundle");
@@ -233,9 +233,9 @@ int main() {
     testSaveRoundTrip();
     testSaveRejectsInvalidConfigWithoutWriting();
     testWriteFailurePropagatesAndKeepsOldConfig();
-    testStoredNonFiniteLocationIsSanitizedNotDiscarded();
-    testCorruptBlobFallsBackToDefaults();
-    testCombinedSettingsMigrateAndKeepStorageAndCachesCoherent();
+    testCorruptUploadSettingsAreRejected();
+    testLegacyUploadKeysAreIgnored();
+    testCombinedSettingsKeepStorageAndCachesCoherent();
     std::cout << "backend config repository tests passed\n";
     return 0;
 }

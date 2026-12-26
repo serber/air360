@@ -12,15 +12,13 @@ class OpenSenseMapMappingRepository {
   public:
     OpenSenseMapMappingRepository();
 
-    // Loads the mapping table, falling back to an empty table when nothing is
-    // stored or the stored blob is incompatible.
+    // Returns an empty table when upload settings have yet to be saved.
     [[nodiscard]] esp_err_t load(OpenSenseMapMappingTable& out_table) const;
 
   private:
     friend class BackendConfigRepository;
     void publishCommitted(const OpenSenseMapMappingTable& table) const;
     [[nodiscard]] esp_err_t ensureCacheLoaded() const;
-    [[nodiscard]] esp_err_t loadFromNvs(OpenSenseMapMappingTable& out_table) const;
 
     mutable StaticSemaphore_t mutex_buffer_{};
     mutable SemaphoreHandle_t mutex_ = nullptr;

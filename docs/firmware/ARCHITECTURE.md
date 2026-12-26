@@ -85,7 +85,7 @@ Boot is handled by `app_main.cpp` and `app.cpp`. `app_main()` constructs one sta
 | 3 | Network core init | `App::bootSystem` | `esp_netif_init()`, default event loop |
 | 4 | Device config load/create | `PlatformLayer::boot` | NVS `network_cfg` device record (legacy `device_cfg`); boot counter increment |
 | 5 | Sensor config load/create and manager start | `DataLayer::bootSensors` | NVS key `sensor_cfg`; may launch `air360_sensor`; only `kBeforeNetwork` sensors (INA219/INA226) poll, the rest park in `kDeferred` |
-| 6 | Backend config load/create | `DataLayer::bootBackends` | NVS key `upload_cfg` (legacy `backend_cfg`) |
+| 6 | Backend config load/create | `DataLayer::bootBackends` | NVS key `upload_cfg` |
 | 7 | Power gate | `App::bootPowerGate` | Reads the INA bus voltage; deep-sleeps with an escalating timer when below `power_gate_threshold_mv` |
 | 8 | Cellular config load/create and manager start | `NetworkLayer::bootCellular` | NVS `network_cfg` cellular record (legacy `cellular_cfg`); may launch `cellular` |
 | 9 | Network mode resolution | `NetworkLayer::bootWifi` | Cellular-primary debug Wi-Fi, station join, or setup AP fallback |
@@ -612,7 +612,7 @@ Uploads batches to the Air360 backend.
 - Method: `PUT`
 - Path: `/v1/devices/{device_id}/batches/{batch_id}`
 - Content-Type: `application/json`
-- Auth: `Authorization: Bearer <upload_secret>` loaded from `air360_cred`
+- Auth: `Authorization: Bearer <upload_secret>` loaded from `upload_cfg`
 - Success HTTP codes: 200–208, 409
 
 Payload is the full `MeasurementBatch` serialized as JSON with `schema_version`.

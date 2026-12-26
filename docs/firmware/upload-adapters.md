@@ -273,8 +273,7 @@ PUT {scheme}://{host}{:port}{path}
 
 Before the first upload cycle, the Air360 API adapter runs an internal registration step from `deliver()` to register the device with the backend. This step runs once per firmware boot and sets a `registered_` atomic flag on success; subsequent cycles skip it.
 
-The adapter requires an Air360 upload secret stored in the separate
-`air360_cred` NVS namespace. The Backends page can generate a new secret or let
+The adapter requires an Air360 upload secret stored in `upload_cfg`. The Backends page can generate a new secret or let
 the user paste a previously saved one. Once stored, the page shows a configured
 state with a masked preview and requires an explicit replacement action before
 submitting a new secret. Registration sends only `upload_secret_hash`; batch

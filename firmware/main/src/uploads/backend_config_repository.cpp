@@ -16,8 +16,6 @@ namespace {
 
 constexpr char kTag[] = "air360.backend_cfg";
 constexpr char kNamespace[] = "air360";
-constexpr char kConfigKey[] = "backend_cfg";
-
 constexpr char kSettingsKey[] = "upload_cfg";
 constexpr std::uint32_t kSettingsMagic = 0x55504346U;  // 'UPCF'
 constexpr std::uint16_t kSettingsVersion = 1U;
@@ -101,15 +99,6 @@ esp_err_t persistSettings(const UploadSettings& settings) {
     return err;
 }
 
-[[nodiscard]] esp_err_t saveInternal(nvs_handle_t handle, const BackendConfigList& config) {
-    esp_err_t err = nvs_set_blob(handle, kConfigKey, &config, sizeof(config));
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    return nvs_commit(handle);
-}
-
 BackendRecord makeDefaultRecord(std::uint32_t id, const BackendDescriptor& descriptor) {
     BackendRecord record{};
     record.id = id;
@@ -154,25 +143,6 @@ bool normalizeBackendConfigList(BackendConfigList& config) {
         changed = true;
     }
 
-    return changed;
-}
-
-// A blob written before location validation existed may hold nan/inf or
-// out-of-range coordinates. Reset just that location to "not set" instead of
-// discarding the whole backend config as invalid.
-bool sanitizeAir360Location(BackendConfigList& config) {
-    bool changed = false;
-    const std::size_t count =
-        config.backend_count < config.backends.size() ? config.backend_count : config.backends.size();
-    for (std::size_t index = 0; index < count; ++index) {
-        BackendRecord& record = config.backends[index];
-        if (record.backend_type == BackendType::kAir360Api && !hasValidAir360Location(record)) {
-            record.latitude = 0.0F;
-            record.longitude = 0.0F;
-            record.altitude_m = 0.0F;
-            changed = true;
-        }
-    }
     return changed;
 }
 
@@ -233,81 +203,33 @@ esp_err_t BackendConfigRepository::loadOrCreate(
 
     std::unique_ptr<UploadSettings> settings;
     const esp_err_t settings_err = loadSettings(settings);
-    if (settings_err == ESP_OK) {
-        const bool sanitized = sanitizeAir360Location(settings->config);
-        if (!isValid(settings->config)) {
-            return ESP_ERR_INVALID_STATE;
+    if (settings_err == ESP_ERR_NVS_NOT_FOUND) {
+        settings.reset(new (std::nothrow) UploadSettings);
+        if (!settings) {
+            return ESP_ERR_NO_MEM;
         }
-        const bool normalized = normalizeBackendConfigList(settings->config);
-        if (sanitized || normalized) {
-            const esp_err_t err = persistSettings(*settings);
-            if (err != ESP_OK) {
-                return err;
-            }
-        }
+        assignDefaultBackendConfigList(settings->config);
         out_config = settings->config;
-        loaded_from_storage = true;
-        return ESP_OK;
+        const esp_err_t err = persistSettings(*settings);
+        wrote_defaults = err == ESP_OK;
+        return err;
     }
-    if (settings_err != ESP_ERR_NVS_NOT_FOUND) {
+    if (settings_err != ESP_OK) {
         return settings_err;
     }
-
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        return err;
+    if (!isValid(settings->config)) {
+        return ESP_ERR_INVALID_STATE;
     }
-
-    std::size_t blob_size = 0U;
-    err = nvs_get_blob(handle, kConfigKey, nullptr, &blob_size);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        assignDefaultBackendConfigList(out_config);
-        err = saveInternal(handle, out_config);
-        if (err == ESP_OK) {
-            wrote_defaults = true;
-        }
-        nvs_close(handle);
-        return err;
-    }
-
-    if (err != ESP_OK) {
-        nvs_close(handle);
-        return err;
-    }
-
-    if (blob_size == sizeof(BackendConfigList)) {
-        out_config = BackendConfigList{};
-        err = nvs_get_blob(handle, kConfigKey, &out_config, &blob_size);
-        const bool location_sanitized =
-            err == ESP_OK && sanitizeAir360Location(out_config);
-        if (location_sanitized) {
-            ESP_LOGW(kTag, "Stored Air360 location was not finite or out of range; cleared it");
-        }
-        if (err == ESP_OK &&
-            blob_size == sizeof(BackendConfigList) &&
-            isValid(out_config)) {
-            if (normalizeBackendConfigList(out_config) || location_sanitized) {
-                err = saveInternal(handle, out_config);
-                if (err != ESP_OK) {
-                    nvs_close(handle);
-                    return err;
-                }
-            }
-            loaded_from_storage = true;
-            nvs_close(handle);
-            return ESP_OK;
+    if (normalizeBackendConfigList(settings->config)) {
+        const esp_err_t err = persistSettings(*settings);
+        if (err != ESP_OK) {
+            return err;
         }
     }
 
-    ESP_LOGW(kTag, "Stored backend config invalid or incompatible, replacing with defaults");
-    assignDefaultBackendConfigList(out_config);
-    err = saveInternal(handle, out_config);
-    if (err == ESP_OK) {
-        wrote_defaults = true;
-    }
-    nvs_close(handle);
-    return err;
+    out_config = settings->config;
+    loaded_from_storage = true;
+    return ESP_OK;
 }
 
 esp_err_t BackendConfigRepository::save(const BackendConfigList& config) {
@@ -320,29 +242,26 @@ esp_err_t BackendConfigRepository::save(const BackendConfigList& config) {
 
     std::unique_ptr<UploadSettings> settings;
     const esp_err_t settings_err = loadSettings(settings);
-    if (settings_err == ESP_OK) {
-        settings->config = normalized;
-        return persistSettings(*settings);
-    }
-    if (settings_err != ESP_ERR_NVS_NOT_FOUND) {
+    if (settings_err == ESP_ERR_NVS_NOT_FOUND) {
+        settings.reset(new (std::nothrow) UploadSettings);
+        if (!settings) {
+            return ESP_ERR_NO_MEM;
+        }
+    } else if (settings_err != ESP_OK) {
         return settings_err;
     }
 
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open(kNamespace, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    err = saveInternal(handle, normalized);
-    nvs_close(handle);
-    return err;
+    settings->config = normalized;
+    return persistSettings(*settings);
 }
 
 esp_err_t BackendConfigRepository::loadSettingsParts(
     std::string* secret, OpenSenseMapMappingTable* mappings) {
     std::unique_ptr<UploadSettings> settings;
     const esp_err_t err = loadSettings(settings);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
     if (err == ESP_OK) {
         if (secret != nullptr) {
             *secret = settings->secret;

@@ -8,14 +8,10 @@
 #include "air360/crypto_utils.hpp"
 #include "air360/uploads/backend_config_repository.hpp"
 #include "esp_random.h"
-#include "nvs.h"
 
 namespace air360 {
 
 namespace {
-
-constexpr char kNamespace[] = "air360_cred";
-constexpr char kSecretKey[] = "air360_us";
 
 bool isBase64UrlChar(char ch) {
     return (ch >= 'A' && ch <= 'Z') ||
@@ -126,66 +122,14 @@ esp_err_t Air360ApiCredentialRepository::ensureCacheLoaded() const {
     }
 
     std::string secret;
-    bool found = false;
-    const esp_err_t err = loadUploadSecretFromNvs(secret, found);
+    const esp_err_t err = BackendConfigRepository::loadSettingsParts(&secret, nullptr);
     if (err == ESP_OK) {
         cached_upload_secret_ = std::move(secret);
-        cached_upload_secret_found_ = found;
+        cached_upload_secret_found_ = !cached_upload_secret_.empty();
         cache_loaded_ = true;
     }
     xSemaphoreGive(mutex_);
     return err;
-}
-
-esp_err_t Air360ApiCredentialRepository::loadUploadSecretFromNvs(
-    std::string& out_secret,
-    bool& found) const {
-    out_secret.clear();
-    found = false;
-
-    const esp_err_t settings_err = BackendConfigRepository::loadSettingsParts(&out_secret, nullptr);
-    if (settings_err != ESP_ERR_NVS_NOT_FOUND) {
-        found = settings_err == ESP_OK && !out_secret.empty();
-        return settings_err;
-    }
-
-    nvs_handle_t handle = 0;
-    esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        return ESP_OK;
-    }
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    std::size_t required = 0U;
-    err = nvs_get_str(handle, kSecretKey, nullptr, &required);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        nvs_close(handle);
-        return ESP_OK;
-    }
-    if (err != ESP_OK) {
-        nvs_close(handle);
-        return err;
-    }
-
-    std::string value(required, '\0');
-    err = nvs_get_str(handle, kSecretKey, value.data(), &required);
-    nvs_close(handle);
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    if (!value.empty() && value.back() == '\0') {
-        value.pop_back();
-    }
-    if (!isValidAir360UploadSecret(value)) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    out_secret = std::move(value);
-    found = true;
-    return ESP_OK;
 }
 
 }  // namespace air360
